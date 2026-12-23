@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Taos</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{--c:#5fd4ff;--dim:rgba(165,220,255,.68);--line:rgba(110,200,255,.18)}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:#02060c;color:#dff4ff;overflow:hidden;font:14px/1.5 "SF Pro Text",-apple-system,system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
+.mono{font:11px/1.6 "SF Mono",ui-monospace,Menlo,monospace;letter-spacing:.12em;text-transform:uppercase;color:var(--dim)}
+#top{position:fixed;top:20px;left:28px;right:28px;display:flex;justify-content:space-between;pointer-events:none}
+#state{color:var(--c);transition:color .4s}
+#cap{position:fixed;left:50%;bottom:88px;transform:translateX(-50%);width:min(760px,86vw);text-align:center;pointer-events:none}
+#you{color:var(--dim);font-size:15px;min-height:23px;margin-bottom:8px}
+#say{font-size:clamp(18px,1.9vw,24px);line-height:1.38;font-weight:300;text-shadow:0 0 26px rgba(80,190,255,.45);text-wrap:balance}
+#say span{opacity:.32;transition:opacity .18s}#say span.on{opacity:1}
+#cards{position:fixed;top:64px;right:28px;width:min(330px,34vw);display:flex;flex-direction:column;gap:12px;max-height:calc(100vh - 250px);overflow:auto;scrollbar-width:none}
+.card{border:1px solid var(--line);border-left:2px solid var(--c);background:rgba(6,20,34,.62);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);padding:11px 14px;border-radius:3px;animation:in .45s cubic-bezier(.2,.8,.2,1)}
+.card h2{margin:0 0 6px;font:inherit;color:var(--c)}.card div{display:flex;gap:10px;font-size:12.5px;color:#bfe3f5;padding:1px 0}
+.card b{flex:0 0 92px;font-weight:400;color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.card p{margin:0;font-size:12.5px;white-space:pre-wrap;max-height:260px;overflow:auto;color:#bfe3f5;user-select:text;-webkit-user-select:text}
+.ask{border-left-color:#ffb040}.ask code{display:block;font:12px/1.45 'SF Mono',Menlo,monospace;color:#ffe2b0;background:rgba(0,0,0,.35);padding:8px 10px;margin:6px 0 10px;border-radius:3px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:180px;overflow:auto}.ask .go{display:flex;gap:8px}.ask button{height:34px;flex:1;padding:0 10px}
+.card a{color:#bfe3f5;text-decoration:underline;text-decoration-color:var(--line);text-underline-offset:3px;cursor:pointer}.card a:hover{color:#fff;text-decoration-color:var(--c)}
+#tasks:empty{display:none}#tasks .t{display:block;padding:4px 0}#tasks .t em{display:block;font-style:normal;color:var(--dim);font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#tasks .wait{color:#ffb040}
+#board{position:fixed;left:28px;top:92px;right:386px;bottom:150px;display:none;flex-direction:column;border:1px solid var(--line);background:#07121d;border-radius:4px;overflow:hidden;z-index:2}
+body.board #board{display:flex}body.full #board{inset:0;border:0;border-radius:0;z-index:6}
+#board header{display:flex;gap:8px;align-items:center;padding:7px 8px 7px 16px;border-bottom:1px solid var(--line)}
+#board h1{flex:1;margin:0;font-size:14px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#board h1 small{color:var(--dim);font-size:12px;margin-left:10px;font-weight:400}
+#board header button,#board header input{height:30px;padding:0 13px;font-size:12.5px;flex:none}#board header input{width:180px}
+#view{flex:1;min-height:0;position:relative;overflow:auto}#view iframe{border:0;width:100%;height:100%;display:block;background:#07121d}#view>img{width:100%;height:100%;object-fit:contain;display:block}
+#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:14px;padding:16px}
+#grid button{height:auto;padding:0;border-radius:4px;overflow:hidden;text-align:left;white-space:normal;background:rgba(8,26,42,.7)}#grid img{width:100%;aspect-ratio:16/11;object-fit:cover;display:block;background:#02060c}#grid span{display:block;padding:8px 10px 0;font-size:13px}#grid small{display:block;padding:0 10px 9px;color:var(--dim);font-size:11.5px}
+body.board #gl{inset:auto 28px 96px auto;width:330px;height:270px}body.board #cards{max-height:calc(100vh - 460px)}
+body.board #cap{left:28px;right:386px;width:auto;transform:none;margin-left:0!important;bottom:84px}body.board #say{font-size:16px;max-height:44px;overflow:hidden}body.board #you{display:none}
+@media(max-width:1000px){#board,body.board #cap{right:28px}body.board #cards,body.board #gl{display:none}}
+@keyframes in{from{opacity:0;transform:translateX(24px)}}
+#bar{position:fixed;left:50%;bottom:30px;transform:translateX(-50%);display:flex;gap:10px;align-items:center;width:min(640px,90vw)}
+input,select,button{font:inherit;color:inherit;background:rgba(8,26,42,.7);border:1px solid var(--line);border-radius:22px;height:44px;padding:0 18px;outline:none}
+input{flex:1;min-width:0}input:focus-visible,select:focus-visible,button:focus-visible{border-color:var(--c);box-shadow:0 0 0 2px rgba(95,212,255,.25)}
+input::placeholder{color:var(--dim)}button{cursor:pointer;white-space:nowrap}button[aria-pressed=true]{background:rgba(60,170,230,.28);border-color:var(--c)}
+#start{position:fixed;inset:0;display:grid;place-items:center;background:rgba(2,6,12,.55);z-index:5;transition:opacity .6s}
+#start button{height:58px;padding:0 38px;font-size:17px;letter-spacing:.08em}
+#start.gone{opacity:0;pointer-events:none}
+@media(max-width:760px){#cards{display:none}#bar select{display:none}}
+@media(prefers-reduced-motion:reduce){.card{animation:none}}
+</style>
+<canvas id="gl" aria-hidden="true"></canvas>
+<div id="top" class="mono"><div><span id="state" role="status">Offline</span><br><span id="model"></span><br><span id="session"></span></div><div style="text-align:right"><span id="clock"></span><br><span id="metric"></span></div></div>
+<div id="cards" aria-live="polite"><section id="tasks" class="card" hidden></section></div>
+<section id="board" aria-label="Board"><header><h1 id="btitle"></h1><input id="find" type="search" placeholder="Search" aria-label="Search the gallery" hidden><button type="button" id="older" hidden>Previous version</button><button type="button" id="all">Gallery</button><button type="button" id="full">Full screen</button><button type="button" id="shut" aria-label="Close the board">Close</button></header><div id="view"></div></section>
+<div id="cap"><div id="you"></div><div id="say"></div></div>
+<form id="bar"><button type="button" id="mic" aria-pressed="false">Mic off</button><button type="button" id="gal">Gallery</button><button type="button" id="name" aria-pressed="true" title="On: say Taos to start. Off: he answers everything he hears.">By name</button><input id="text" placeholder="Or type to Taos" aria-label="Message" autocomplete="off"><select id="voice" aria-label="Voice"></select></form>
+<div id="start"><button id="go">Wake Taos</button></div>
+<script>
+'use strict';
+const $=i=>document.getElementById(i);
+let ws,ctx,out,ana,micAna,micOn=false,byName=localStorage.byName!=='off',turn=0,state='offline',queue=[],nextAt=0,sources=new Set(),ended=-1,pending=null,micNode;
+
+// ---------- connection
+function connect(){
+  ws=new WebSocket(`ws://${location.host}/ws`);ws.binaryType='arraybuffer';
+  ws.onopen=()=>{setState('idle');send({t:'by_name',on:byName});if(micOn)send({t:'mic'})};
+  ws.onclose=()=>{setState('offline');silence();setTimeout(connect,1500)};
+  ws.onmessage=e=>typeof e.data==='string'?event(JSON.parse(e.data)):audio(e.data);
+}
+const send=o=>ws&&ws.readyState===1&&ws.send(JSON.stringify(o));
+function setState(s){state=s;$('state').textContent={idle:micOn?(byName?'Say “Taos”':'Listening for you'):'Standing by',listening:'Hearing you',thinking:'Thinking',working:'Looking it up',speaking:'Speaking',offline:'Offline'}[s]||s}
+function event(m){
+  if(m.t==='hello'){$('model').textContent=m.model+' · local';board(null);$('voice').replaceChildren(...m.voices.map(v=>new Option(v[0].toUpperCase()+v.slice(1),v)));
+    const v=localStorage.voice;if(v&&m.voices.includes(v)&&v!==m.voice){$('voice').value=v;pending=v}else $('voice').value=m.voice}
+  else if(m.t==='state'){if(!(sources.size&&(m.state==='thinking'||m.state==='working')))setState(m.state)}
+  else if(m.t==='stop'){turn=m.turn;silence()}
+  else if(m.t==='user'){$('you').textContent=m.text.startsWith('(System:')?'':m.text;$('say').textContent=''}
+  else if(m.t==='say'){turn=m.turn;queue.push({i:m.i,text:m.text,turn:m.turn})}
+  else if(m.t==='end'){ended=m.turn;if(!sources.size&&!rewiring)quiet()}
+  else if(m.t==='metric'){(metrics[m.name]=m.ms);$('metric').textContent=Object.entries(metrics).map(([k,v])=>`${k} ${v} ms`).join('  ')}
+  else if(m.t==='tool'&&m.card)card(m.card.title,m.card.rows)
+  else if(m.t==='job')card(`${m.title} · ${m.state}${m.where?' · '+m.where:''}`,null,m.text)
+  else if(m.t==='session')$('session').textContent=m.title?`${m.source==='matrix'?'Matrix':m.title} · ${m.host} · ${m.local?'local':'CLOUD '+m.model}${m.asks?'':' · confirms each task'}`:'';
+  else if(m.t==='work')card(`${m.title} · done`,null,m.text);
+  else if(m.t==='tasks'){tasks=m.rows;taskAt=Date.now();list()}
+  else if(m.t==='own'){own=m.rows;list()}
+  else if(m.t==='board')board(m.item);
+  else if(m.t==='gallery')grid(m.items);
+  else if(m.t==='close_board')board(null);
+  else if(m.t==='ask')ask(m);
+  else if(m.t==='asked'){const c=document.querySelector(`[data-key="${m.key}"]`);if(c){c.querySelector('.go')?.remove();c.querySelector('h2').textContent={yes:'Approved once',no:'Denied',answered:'Answered',ended:'Closed'}[m.state]||'Closed';c.dataset.key='';setTimeout(()=>c.remove(),20000)}}
+  else if(m.t==='error')card('Error',[['',m.text]]);
+}
+const metrics={};
+let tasks=[],own=[],taskAt=0,shownItem=null;
+const el=(tag,text,cls)=>{const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e};
+const mins=v=>v<1?'just now':`${Math.floor(v)} min`;
+function list(){const t=$('tasks'),n=tasks.length+own.length;t.hidden=!n;t.replaceChildren(el('h2',`Working on ${n}`,'mono'));
+  for(const r of tasks){const d=el('div',null,'t'),w=r.state.startsWith('waiting');d.append(el('span',`${r.name} · ${mins(r.minutes+(Date.now()-taskAt)/6e4)}${r.model.endsWith('(cloud)')?' · CLOUD':''}`,w?'wait':''),el('em',w?'Waiting for your answer':r.latest_step));t.append(d)}
+  for(const r of own){const d=el('div',null,'t');d.append(el('span',`${r.name} · ${mins((Date.now()/1000-r.at)/60)}`));t.append(d)}}
+setInterval(()=>{if(tasks.length+own.length)list()},15000);
+function link(url,text){const a=el('a',text);a.tabIndex=0;a.title=url;a.onclick=()=>send({t:'open',url});a.onkeydown=e=>{if(e.key==='Enter')a.click()};return a}
+function board(i){shownItem=i;document.body.classList.toggle('board',!!i);if(!i)document.body.classList.remove('full');$('view').replaceChildren();$('find').hidden=true;if(!i)return;
+  $('btitle').replaceChildren(i.title,el('small',`${i.kind} · ${i.created.slice(0,16).replace('T',' ')}${i.archived?' · from the archive':''}`));$('btitle').title=i.path;$('older').hidden=!i.previous;
+  const src=`/item/${i.id}/${i.file}`;let v;if(i.file==='index.html'){v=el('iframe');v.setAttribute('sandbox','allow-scripts allow-pointer-lock');v.title=i.title}else{v=el('img');v.alt=i.description}v.src=src;$('view').append(v)}
+function grid(items){shownItem=null;document.body.classList.add('board');$('older').hidden=true;$('find').hidden=false;$('btitle').replaceChildren('Gallery',el('small',`${items.length} saved`));const g=el('div');g.id='grid';
+  for(const i of items){const b=el('button'),p=el('img');b.type='button';p.loading='lazy';p.alt='';p.src=`/item/${i.id}/${i.preview}`;b.append(p,el('span',i.title),el('small',`${i.kind} · ${i.created.slice(0,10)}${i.archived?' · archived':''}`));b.onclick=()=>send({t:'show',id:i.id});g.append(b)}
+  if(!items.length)g.append(el('p','Nothing here yet. Ask Taos to draw something.'));$('view').replaceChildren(g)}
+function ask(m){const c=document.createElement('section');c.className='card ask';c.dataset.key=m.key;const h=document.createElement('h2');h.className='mono';h.textContent=m.kind==='approval'?'Permission needed':m.kind==='send'?'Send this?':'Question';if(m.task)h.textContent+=' · '+m.task;c.append(h);
+  const p=document.createElement('p');p.textContent=m.kind==='clarify'?m.text:m.kind==='approval'?'Hermes wants to run:':'';c.append(p);if(m.detail){const k=document.createElement('code');k.textContent=m.detail;c.append(k)}
+  if(m.kind!=='clarify'){const g=document.createElement('div');g.className='go';for(const[t,y]of[['Yes, once',true],['No',false]]){const b=document.createElement('button');b.textContent=t;b.onclick=()=>send({t:'decide',key:m.key,yes:y});g.append(b)}c.append(g)}
+  $('cards').prepend(c)}
+function card(title,rows,text){
+  const c=document.createElement('section');c.className='card';const h=document.createElement('h2');h.className='mono';h.textContent=title;c.append(h);
+  for(const[a,b,n]of rows||[]){const d=document.createElement('div');if(a){const k=document.createElement('b');k.textContent=a;d.append(k)}d.append(n?link(n,b):el('span',b));c.append(d)}
+  if(text){const p=el('p');for(const part of text.split(/(https?:\/\/[^\s"<>()\[\]`]*[^\s"<>()\[\]`.,;:*])/))p.append(/^https?:/.test(part)?link(part,part):part);c.append(p)}
+  if(!text)setTimeout(()=>c.remove(),45000);
+  $('tasks').after(c);for(const o of[...$('cards').children].slice(6))if(!o.dataset.key)o.remove();
+}
+
+// ---------- playback: captions and animation follow the audio that is actually heard
+function audio(buf){
+  if(rewiring){held.push(buf);return}
+  if(!ctx)return;
+  if(!sources.size&&Date.now()-Math.max(played,rewired)>QUIET){held.push(buf);rewireAt=0;rewire('quiet');return}
+  played=Date.now();const h=new DataView(buf),t=h.getUint32(0,true),sr=h.getUint32(4,true);if(t!==turn)return;
+  const pcm=new Int16Array(buf,8),b=ctx.createBuffer(1,pcm.length,sr),f=b.getChannelData(0);for(let i=0;i<pcm.length;i++)f[i]=pcm[i]/32768;
+  const s=ctx.createBufferSource();s.buffer=b;s.connect(out);const at=Math.max(ctx.currentTime+.03,nextAt);nextAt=at+b.duration;s.start(at);sources.add(s);
+  const line=queue.length?queue.shift():null;
+  if(line){current={...line,at,until:nextAt,shown:false};lines.push(current)}else if(current)current.until=nextAt;
+  s.onended=()=>{sources.delete(s);if(!sources.size&&t===turn)quiet()};
+  setState('speaking');
+}
+let lines=[],current=null;
+function captions(){
+  const now=ctx?ctx.currentTime:0;
+  for(const l of lines){if(!l.shown&&now>=l.at){l.shown=true;send({t:'saying',turn:l.turn,i:l.i});$('say').replaceChildren(...l.text.split(' ').flatMap((w,i)=>{const s=document.createElement('span');s.textContent=w;return i?[' ',s]:[s]}));active=l}}
+  if(active){const s=$('say').children,p=(now-active.at)/Math.max(.2,active.until-active.at)*active.text.length;let n=0;for(const e of s){e.classList.toggle('on',n<=p+2);n+=e.textContent.length+1}}
+}
+let active=null;
+function silence(){for(const s of sources){s.onended=null;try{s.stop()}catch{}}sources.clear();queue=[];lines=[];current=active=null;nextAt=0}
+function quiet(){if(ended===turn){send({t:'silent',turn});lines=[];setState('idle')}}
+
+// ---------- microphone, 16 kHz mono in 32 ms frames
+const worklet=`class M extends AudioWorkletProcessor{constructor(){super();this.r=sampleRate/16000;this.p=0;this.a=0;this.n=0;this.b=new Int16Array(512);this.k=0}
+process(i){const x=i[0][0];if(!x)return true;for(let j=0;j<x.length;j++){this.a+=x[j];this.n++;this.p++;if(this.p>=this.r){this.p-=this.r;const v=Math.max(-1,Math.min(1,this.a/this.n));this.a=0;this.n=0;this.b[this.k++]=v*32767;if(this.k===512){this.port.postMessage(this.b.slice().buffer);this.k=0}}}return true}}registerProcessor('m',M)`;
+async function mic(on){
+  if(on&&!micNode){
+    stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
+    await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([worklet],{type:'text/javascript'})));
+    const src=ctx.createMediaStreamSource(stream);micNode=new AudioWorkletNode(ctx,'m');micAna=ctx.createAnalyser();micAna.fftSize=1024;src.connect(micNode);src.connect(micAna);
+    micNode.port.onmessage=e=>{if(micOn&&ws.readyState===1&&ws.bufferedAmount<65536)ws.send(e.data)};
+  }
+  micOn=on;send({t:'mic'});$('mic').setAttribute('aria-pressed',on);$('mic').textContent=on?'Mic on':'Mic off';if(state==='idle')setState('idle');
+}
+function open(){ctx=new AudioContext({latencyHint:'interactive'});out=ctx.createGain();ana=ctx.createAnalyser();ana.fftSize=1024;ana.smoothingTimeConstant=.55;out.connect(ana);ana.connect(ctx.destination)}
+async function wake(){
+  if(!ctx)open();
+  await ctx.resume();$('start').classList.add('gone');
+  try{await mic(true)}catch(e){card('Microphone',[['','No microphone access. You can still type.']])}
+  if(pending){send({t:'voice',voice:pending});pending=null}
+}
+// macOS can leave the sound path open but silent after displays (which are also sound devices) go away and return.
+// It was also seen after long silence. Nothing reports it: the clock keeps running. So the whole path is rebuilt after such a
+// change and before the first words after a long silence, never in the middle of speech.
+const QUIET=+new URLSearchParams(location.search).get('quiet')||6e5;  // tests use a shorter one
+let stream,rewiring=false,held=[],rewireAt=0,hiddenAt=0,rewired=0,played=Date.now();
+async function rewire(why){
+  if(!ctx||rewiring)return;
+  if(sources.size||Date.now()<rewireAt)return void setTimeout(rewire,300,why);
+  rewiring=true;const on=micOn,old=ctx;
+  try{
+    if(micNode){micNode.port.onmessage=null;micNode=micAna=null}
+    if(stream){for(const t of stream.getTracks())t.stop();stream=null}
+    await old.close().catch(()=>{});open();nextAt=0;await ctx.resume();if(on)await mic(true);
+  }catch(e){card('Sound',[['','Could not restart the sound: '+e.message]])}
+  rewired=Date.now();rewiring=false;send({t:'rewired',why});for(const b of held.splice(0))audio(b);if(!sources.size)quiet();
+}
+let waiting=null;
+function rewireSoon(why){if(!ctx||rewiring||Date.now()-rewired<1500)return;rewireAt=Date.now()+2000;if(!waiting)waiting=setTimeout(()=>{waiting=null;rewire(why)},2000)}
+navigator.mediaDevices?.addEventListener('devicechange',()=>rewireSoon('devices'));
+document.addEventListener('visibilitychange',()=>{if(document.hidden)hiddenAt=Date.now();else if(Date.now()-hiddenAt>10000)rewireSoon('visible')});
+$('go').onclick=wake;
+$('mic').onclick=()=>ctx?mic(!micOn).catch(()=>card('Microphone',[['','No access']])):wake();
+const nameButton=()=>{$('name').setAttribute('aria-pressed',byName);if(state==='idle')setState('idle')};nameButton();
+$('name').onclick=()=>{byName=!byName;localStorage.byName=byName?'on':'off';send({t:'by_name',on:byName});nameButton()};
+$('voice').onchange=e=>{localStorage.voice=e.target.value;send({t:'voice',voice:e.target.value,demo:true})};
+$('bar').onsubmit=e=>{e.preventDefault();const v=$('text').value.trim();if(!v)return;if(!ctx)wake();send({t:'text',text:v});$('text').value=''};
+$('gal').onclick=$('all').onclick=()=>send({t:'gallery'});$('find').oninput=e=>{clearTimeout(e.target.w);e.target.w=setTimeout(()=>send({t:'gallery',words:e.target.value}),250)};
+$('shut').onclick=()=>{board(null);send({t:'closed'})};$('full').onclick=()=>{$('full').textContent=document.body.classList.toggle('full')?'Smaller':'Full screen'};$('older').onclick=()=>shownItem&&send({t:'show',id:shownItem.previous});
+addEventListener('keydown',e=>{if(e.key==='Escape'){if(document.body.classList.contains('full'))$('full').click();else send({t:'stop'})}if(e.code==='Space'&&e.target===document.body){e.preventDefault();$('mic').click()}});
+setInterval(()=>$('clock').textContent=new Date().toLocaleTimeString('en-GB'),500);
+
+// ---------- the face
+const gl=$('gl').getContext('webgl2',{antialias:false,alpha:false,powerPreference:'high-performance'});
+const NOISE=`vec4 pm(vec4 x){return mod(((x*34.)+1.)*x,289.);}
+float sn(vec3 v){const vec2 C=vec2(1./6.,1./3.);vec3 i=floor(v+dot(v,C.yyy)),x0=v-i+dot(i,C.xxx),g=step(x0.yzx,x0.xyz),l=1.-g,i1=min(g.xyz,l.zxy),i2=max(g.xyz,l.zxy),x1=x0-i1+C.xxx,x2=x0-i2+C.yyy,x3=x0-.5;i=mod(i,289.);
+vec4 p=pm(pm(pm(i.z+vec4(0.,i1.z,i2.z,1.))+i.y+vec4(0.,i1.y,i2.y,1.))+i.x+vec4(0.,i1.x,i2.x,1.));vec4 j=p-49.*floor(p/49.),x_=floor(j/7.),y_=floor(j-7.*x_),x=(x_*2.+.5)/7.-1.,y=(y_*2.+.5)/7.-1.,h=1.-abs(x)-abs(y);
+vec4 b0=vec4(x.xy,y.xy),b1=vec4(x.zw,y.zw),s0=floor(b0)*2.+1.,s1=floor(b1)*2.+1.,sh=-step(h,vec4(0.)),a0=b0.xzyw+s0.xzyw*sh.xxyy,a1=b1.xzyw+s1.xzyw*sh.zzww;
+vec3 p0=vec3(a0.xy,h.x),p1=vec3(a0.zw,h.y),p2=vec3(a1.xy,h.z),p3=vec3(a1.zw,h.w);vec4 n=1.79284291-.85373472*vec4(dot(p0,p0),dot(p1,p1),dot(p2,p2),dot(p3,p3));p0*=n.x;p1*=n.y;p2*=n.z;p3*=n.w;
+vec4 m=max(.6-vec4(dot(x0,x0),dot(x1,x1),dot(x2,x2),dot(x3,x3)),0.);m*=m;return 42.*dot(m*m,vec4(dot(p0,x0),dot(p1,x1),dot(p2,x2),dot(p3,x3)));}`;
+const HEAD='#version 300 es\nprecision highp float;uniform vec2 R;uniform float T,L,S,W,X;uniform vec3 B,C;\n';
+const BGV='#version 300 es\nvoid main(){vec2 p=vec2(gl_VertexID==1?3.:-1.,gl_VertexID==2?3.:-1.);gl_Position=vec4(p,0,1);}';
+// rings, spectrum and glow
+const BGF=HEAD+`uniform float F[64];out vec4 o;
+float arc(float r,float a,float R0,float w,float n,float fill,float sp){float s=fract((a/6.28318+sp)*n);return smoothstep(w,0.,abs(r-R0))*smoothstep(0.,.02,s)*smoothstep(fill,fill-.02,s);}
+void main(){vec2 p=(gl_FragCoord.xy-.5*R-vec2(X,0.))/min(R.x,R.y);p.y-=.105;p/=.76;float r=length(p),a=atan(p.x,-p.y),px=1.8/min(R.x,R.y);
+vec3 c=vec3(.004,.012,.026)+C*.05*exp(-r*2.4);
+c+=C*(.13+.20*L)*exp(-r*r*(24.-8.*L));c+=vec3(.7,.9,1.)*(.05+.13*L)*exp(-r*r*(210.-60.*L));
+float k=0.;
+k+=.55*arc(r,a,.318+.004*B.x,px,3.,.86,T*.012);
+k+=.75*arc(r,a,.337,px*2.6,2.,.17,-T*(.03+.12*W));
+k+=.35*arc(r,a,.352,px*3.2,90.,.32,T*.004);
+k+=.45*arc(r,a,.372,px,1.,.62,T*(.022+.16*W));
+k+=.16*arc(r,a,.452,px,4.,.93,-T*.006);
+float u=abs(a)/3.14159*63.,q=F[int(u)],bar=fract(u);
+float h=.004+.085*q;k+=(.25+.9*q)*step(.386,r)*smoothstep(.386+h+px,.386+h,r)*smoothstep(.12,.2,bar)*smoothstep(.88,.8,bar);
+c+=C*k*(.95+.45*L);
+c*=1.-.35*smoothstep(.45,1.05,r);c+=(fract(sin(dot(gl_FragCoord.xy,vec2(12.9,78.2)))*43758.5)-.5)/255.;o=vec4(c,1);}`;
+// a sphere of points whose surface is pushed out by the voice
+const PV=HEAD+NOISE+`in vec4 P;out float A;out float H;void main(){vec3 n=P.xyz;float t=T*(.16+.25*W);
+float a=sn(n*1.35+vec3(0,t,t*.6)),b=sn(n*3.1-vec3(t*1.7,0,t)),d=sn(n*7.+vec3(T*1.3));
+float e=.075*a+(.03+.30*B.x)*a*a+(.012+.20*B.y)*b+(.004+.13*B.z)*d+.05*L;
+float in_=P.w<.22?.46+.25*L:1.;vec3 q=n*(in_+e*in_);
+float g=T*.13,s=sin(g),k=cos(g);q.xz=mat2(k,-s,s,k)*q.xz;float x=.32+.08*sin(T*.21);q.yz=mat2(cos(x),-sin(x),sin(x),cos(x))*q.yz;
+q=mix(q,q*(1.+.35*S*sin(P.w*40.+T*2.)),S);
+float z=2.7-q.z;vec2 v=q.xy*.201*2.7/z*2.;v.y+=.21;v*=min(R.x,R.y)/R;v.x+=2.*X/R.x;gl_Position=vec4(v,0,1);
+float dep=smoothstep(-1.1,1.1,q.z);float rim=1.-abs(normalize(q).z);A=(.16+.72*dep*dep+.30*rim*rim)*(.66+.34*L)*(in_<1.?.55-.25*L:1.);H=clamp(e*3.2,0.,1.);
+gl_PointSize=(1.5+1.9*dep+1.7*H)*min(R.x,R.y)/900.;}`;
+const PF=HEAD+`in float A;in float H;out vec4 o;void main(){float d=length(gl_PointCoord-.5)*2.;float a=smoothstep(1.,.1,d)*A;o=vec4(mix(C,vec3(.80,.95,1.),H*.7)*a,1);}`;
+function prog(v,f){const p=gl.createProgram();for(const[t,s]of[[gl.VERTEX_SHADER,v],[gl.FRAGMENT_SHADER,f]]){const h=gl.createShader(t);gl.shaderSource(h,s);gl.compileShader(h);if(!gl.getShaderParameter(h,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(h));gl.attachShader(p,h)}gl.bindAttribLocation(p,0,'P');gl.linkProgram(p);if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(p));
+  const u={};for(const n of['X','R','T','L','S','W','B','C','F'])u[n]=gl.getUniformLocation(p,n);return{p,u}}
+const bg=prog(BGV,BGF),pt=prog(PV,PF),N=26000,pts=new Float32Array(N*4);
+for(let i=0;i<N;i++){const y=1-2*(i+.5)/N,r=Math.sqrt(1-y*y),a=i*2.399963;pts.set([Math.cos(a)*r,y,Math.sin(a)*r,Math.random()],i*4)}
+const vao=gl.createVertexArray(),empty=gl.createVertexArray();gl.bindVertexArray(vao);gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());gl.bufferData(gl.ARRAY_BUFFER,pts,gl.STATIC_DRAW);gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,4,gl.FLOAT,false,0,0);
+const COL={idle:[.22,.68,1],listening:[.25,1,.78],thinking:[.62,.5,1],working:[1,.66,.25],speaking:[.3,.78,1],offline:[.32,.38,.46]};
+const col=[...COL.offline],band=[0,0,0],spec=new Float32Array(64),bytes=new Uint8Array(512);let lev=0,scat=1,work=0,shift=0,T=0,last=performance.now();
+const calm=matchMedia('(prefers-reduced-motion:reduce)').matches;
+function frame(now){
+  const dt=Math.min(.05,(now-last)/1000);last=now;T+=dt*(calm?.3:1);
+  const d=Math.min(devicePixelRatio||1,2),w=gl.canvas.clientWidth*d|0,h=gl.canvas.clientHeight*d|0;if(gl.canvas.width!==w||gl.canvas.height!==h){gl.canvas.width=w;gl.canvas.height=h}
+  const src=state==='speaking'?ana:(state==='listening'||state==='idle')&&micOn?micAna:null,gain=state==='speaking'?1:state==='listening'?.8:.25;
+  if(src)src.getByteFrequencyData(bytes);else bytes.fill(0);
+  const hz=ctx?ctx.sampleRate/1024:47,avg=(a,b)=>{let s=0,i=a/hz|0,e=Math.max(i+1,b/hz|0),n=e-i;for(;i<e;i++)s+=bytes[i];return s/n/255*gain};
+  const goal=[avg(80,380),avg(380,1800),avg(1800,6500)].map(v=>Math.pow(v,1.5)*1.35),ease=(a,b,up,down)=>a+(b-a)*(1-Math.exp(-dt*(b>a?up:down)));
+  for(let i=0;i<3;i++)band[i]=ease(band[i],goal[i],38,11);
+  for(let i=0;i<64;i++){const f=90*Math.pow(70,i/63);spec[i]=ease(spec[i],Math.pow(avg(f,f*1.09),1.4),34,12)}
+  const breathe=.10+.035*Math.sin(T*1.3);lev=ease(lev,state==='offline'?.02:Math.max(breathe+(state==='thinking'||state==='working'?.09+.05*Math.sin(T*5):0),band[0]*.62+band[1]*.55),30,8);
+  scat=ease(scat,state==='offline'?1:0,2,2);work=ease(work,state==='thinking'||state==='working'?1:0,5,3);
+  const cards=!document.body.classList.contains('board')&&($('cards').children.length>1||!$('tasks').hidden)&&innerWidth>1000?-Math.min(170,innerWidth*.12):0;shift+=(cards-shift)*(1-Math.exp(-dt*3.5));$('cap').style.marginLeft=shift+'px';
+  const c=COL[state]||COL.idle;for(let i=0;i<3;i++)col[i]+=(c[i]-col[i])*(1-Math.exp(-dt*5));
+  document.documentElement.style.setProperty('--c',`rgb(${col.map(v=>Math.min(255,v*225+50)|0)})`);
+  gl.viewport(0,0,w,h);
+  for(const[g,v,m,n]of[[bg,empty,gl.TRIANGLES,3],[pt,vao,gl.POINTS,N]]){gl.useProgram(g.p);gl.bindVertexArray(v);gl.uniform2f(g.u.R,w,h);gl.uniform1f(g.u.T,T);gl.uniform1f(g.u.X,shift*d);gl.uniform1f(g.u.L,lev);gl.uniform1f(g.u.S,scat);gl.uniform1f(g.u.W,work);gl.uniform3fv(g.u.B,band);gl.uniform3fv(g.u.C,col);if(g.u.F)gl.uniform1fv(g.u.F,spec);
+    if(g===pt){gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE)}else gl.disable(gl.BLEND);gl.drawArrays(m,0,n)}
+  captions();requestAnimationFrame(frame);
+}
+connect();requestAnimationFrame(frame);
+window.taos={get level(){return lev},get band(){return[...band]},get state(){return state}};
+</script>
+</html>

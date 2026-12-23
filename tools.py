@@ -1,0 +1,291 @@
+"""What Taos can use. Lookups are read-only; hands-on work goes through Hermes (work.py). `call` returns (text for the model, card for the screen)."""
+import asyncio
+import json
+import os
+import re
+import ssl
+import time
+from pathlib import Path
+from xml.etree import ElementTree
+
+import truststore
+from aiohttp import ClientTimeout, ThreadedResolver
+
+import config
+import gallery
+import studio
+from config import HERE, HOME, HOME_HOST, MATRIX, USER, WORKER_NAME
+from hermes_link import NAMES, HermesError
+
+TLS = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)  # the home CA lives in the macOS keychain
+class HomeResolver(ThreadedResolver):
+    """Names from the settings go straight to their address, because a VPN may take over DNS. TLS still checks the name."""
+
+    async def resolve(self, host, port=0, family=0):
+        return await super().resolve(config.RESOLVE.get(host, host), port, family)
+
+
+def _tool(name, description, **props):
+    return {'type': 'function', 'function': {'name': name, 'description': description, 'parameters': {
+        'type': 'object', 'properties': {k: {'type': 'string', 'description': v} for k, v in props.items()}, 'required': list(props), 'additionalProperties': False}}}
+
+
+SCHEMA = [
+    _tool('home_status', 'Live status of the home machines, scheduled jobs and open alerts.'),
+    _tool('news', 'Current world news and AI news headlines.'),
+    _tool('web_search', 'Search the web. Use for current facts, products, documentation and anything you are not sure about.', query='Search words, in English unless the topic is Swedish or Danish'),
+    _tool('recall_memory', f'Search all earlier conversations with {USER} and the long-term memory: plans, projects, decisions, machines, preferences. Use whenever he refers to something from before.', query='Several distinctive words, also synonyms'),
+    _tool('save_memory', 'Remember something for good. Use when he asks you to remember or write something down, or when a plan is agreed.', note='The fact, plan or preference in full, self-contained sentences, with every condition he gave'),
+    _tool('open_link', 'Open a web page in his browser. Use when he wants to see or read a page you found or recommended.', link='The number of a link from the latest results, or its exact address'),
+    _tool('ask_hermes', 'Have Hermes do hands-on work: commands, files, repositories, services, machines. Several tasks run side by side. The result is announced later.', task=f'A new name of two to four words for an independent job, or the exact name of an earlier task to follow up on it with its context, or "open" for the session {USER} opened', instruction=f'What {USER} asked for, complete and self-contained, in English'),
+    _tool('list_sessions', f'List the recent Hermes sessions on {" and ".join([*([HOME] if HOME_HOST else []), HERE])}{", including the Matrix chat" if MATRIX else ""}.'),
+    _tool('open_session', 'Open a session to continue it. Following ask_hermes calls go there.', session='The number from list_sessions, or "matrix" for his Matrix chat, or "voice" for your own session'),
+    _tool('task_status', 'What is running right now: Hermes tasks, background jobs and drawings, with their latest step. Use for any question about progress.'),
+    _tool('stop_hermes', 'Stop a Hermes task.', task='The name of the task, or "all"'),
+    _tool('start_background_job', 'Hand a longer analysis, plan, comparison or text to a second AI that thinks carefully. It has no tools and sees only your instructions. The result is announced later.', title='Two to five words', instructions='Complete, self-contained instructions with all needed facts'),
+    _tool('draw', 'Draw on the screen: charts, network diagrams, sketches, web layouts, visualisations, demos, game prototypes. Look up missing facts first. It appears after a moment and is saved.', kind='One of: ' + ', '.join(studio.KINDS), title='Two to five words', request='What it should show, with every fact and number it needs'),
+    _tool('make_picture', 'Generate a photo-like or painted picture. Not for diagrams or text.', title='Two to five words', prompt='Detailed description in English'),
+    _tool('change_drawing', 'Change the drawing or picture that is on the screen. The old version is kept.', change='What to change'),
+    _tool('capture', f'Take a screenshot, a camera photo or a picture of a web page, look at it and save it. Only when {USER} asks for it.', what='"screen", "camera", a part of the camera name, or a web address', title='Two to five words'),
+    _tool('find_drawings', 'Search everything drawn, generated or captured earlier, also archived work, and show the gallery.', words='Search words, or "all"'),
+    _tool('show_drawing', 'Show a saved item on the screen.', id='The id from find_drawings'),
+    _tool('close_board', 'Remove the drawing or gallery from the screen.'),
+]
+MISSING = {name for on, names in (
+    (config.DASHBOARD, ('home_status',)), (config.DASHBOARD or config.FEEDS, ('news',)), (config.SEARCH, ('web_search',)), (config.IMAGE, ('make_picture',)),
+    (config.HERMES, ('ask_hermes', 'list_sessions', 'open_session', 'stop_hermes')), (Path(studio.CHROME).exists(), ('draw', 'change_drawing'))) if not on for name in names}
+SCHEMA = [t for t in SCHEMA if t['function']['name'] not in MISSING]  # what is not set up is not offered
+FILLERS = {
+    'home_status': 'Let me look at the house.', 'news': 'Let me see what the world is up to.', 'web_search': 'One moment, I will look that up.',
+    'ask_hermes': 'Right away.', 'list_sessions': 'Let me look at your sessions.', 'open_session': 'Opening it now.', 'stop_hermes': 'Stopping it.', 'open_link': 'Opening it.', 'task_status': 'Let me check.',
+    'draw': 'Let me sketch that.', 'make_picture': 'Let me paint that.', 'change_drawing': 'Changing it.', 'capture': 'One moment.', 'find_drawings': 'Let me look through the gallery.', 'show_drawing': 'Here it is.', 'close_board': 'Of course.',
+    'recall_memory': 'Let me think back.', 'save_memory': 'Let me write that down.', 'start_background_job': 'I will put some proper thought into that.'}
+
+
+async def home_status(s):
+    async with s.app['http'].get(config.DASHBOARD, ssl=TLS, timeout=ClientTimeout(total=12)) as r:
+        r.raise_for_status()
+        d = await r.json()
+    out = {
+        'updated': d.get('updated'),
+        'machines': [{k: m.get(k) for k in ('name', 'role', 'state')} for m in d.get('machines', [])],
+        'disk': d.get('disk'),
+        'jobs': {k: (d.get('hermes') or {}).get(k) for k in ('job_count', 'failed_jobs')},
+        'attention': [{k: p.get(k) for k in ('level', 'title', 'detail')} for p in d.get('priorities', [])]}
+    card = {'title': 'Home', 'rows': [[m['name'], m['state']] for m in out['machines']] + [[p['level'], p['title']] for p in out['attention']]}
+    return json.dumps(out, ensure_ascii=False)[:6000], card
+
+
+async def feeds(s):
+    """Headlines from plain RSS, for homes without a dashboard."""
+    out = {}
+    for name, url in list(config.FEEDS.items())[:4]:
+        async with s.app['http'].get(url, ssl=TLS, timeout=ClientTimeout(total=12)) as r:
+            r.raise_for_status()
+            text = await r.text()
+        if '<!DOCTYPE' in text or '<!ENTITY' in text:  # never expand entities from outside
+            continue
+        out[name] = {'items': [{'title': i.findtext('title'), 'url': i.findtext('link')} for i in ElementTree.fromstring(text.encode()).iter('item')]}
+    return out
+
+
+async def news(s):
+    if config.DASHBOARD:
+        async with s.app['http'].get(config.DASHBOARD, ssl=TLS, timeout=ClientTimeout(total=12)) as r:
+            r.raise_for_status()
+            d = (await r.json()).get('news') or {}
+    else:
+        d = await feeds(s)
+    s.links, out, rows = [], {}, []
+    for k, v in d.items():
+        for i in ((v.get('items') or [])[:6] if isinstance(v, dict) else []):
+            i = i if isinstance(i, dict) else {'title': i}
+            title, n = str(i.get('title'))[:200], s.add_link(i.get('url') or i.get('link'))
+            out.setdefault(k, []).append({'title': title, 'link': n})
+            if len(out[k]) <= 4:
+                rows.append([k, title, n])
+    return json.dumps(out, ensure_ascii=False), {'title': 'News', 'rows': rows}
+
+
+async def web_search(s, query):
+    async with s.app['http'].get(config.SEARCH, params={'q': query[:300], 'format': 'json'}, ssl=TLS, timeout=ClientTimeout(total=15)) as r:
+        r.raise_for_status()
+        hits = (await r.json()).get('results', [])[:6]
+    s.links = []
+    out = [{'link': s.add_link(h.get('url')), 'title': str(h.get('title'))[:160], 'text': str(h.get('content'))[:500], 'site': str(h.get('url')).split('/')[2] if '//' in str(h.get('url')) else '', 'date': h.get('publishedDate')} for h in hits]
+    return json.dumps(out or 'no results', ensure_ascii=False), {'title': query[:60], 'rows': [[h['site'], h['title'], h['link']] for h in out]}
+
+
+async def recall_memory(s, query):
+    async def long_term():
+        if not config.MEMORY:
+            return []
+        async with s.app['http'].post(config.MEMORY + '/recall', json={'query': query[:500], 'max_tokens': 1500}, timeout=ClientTimeout(total=8)) as r:
+            r.raise_for_status()
+            return [str(h.get('text'))[:400] for h in (await r.json()).get('results', [])[:8]]
+    talks, facts = await asyncio.gather(asyncio.to_thread(s.memory.search, query), long_term(), return_exceptions=True)
+    out = {'earlier_conversations': 'unavailable' if isinstance(talks, Exception) else talks or 'nothing found',
+           'long_term_memory': 'unavailable' if isinstance(facts, Exception) else facts or 'nothing found'}
+    rows = [[t['when'], next((x for x in t['said'] if x.startswith(USER)), t['said'][0])[:140]] for t in talks[:4]] if isinstance(talks, list) else []
+    return json.dumps(out, ensure_ascii=False)[:9000], {'title': 'Memory', 'rows': rows + ([['', t[:140]] for t in facts[:3]] if isinstance(facts, list) else [])}
+
+
+async def save_memory(s, note):
+    m, note = s.memory, note.strip()[:1500]
+    m.notes[:] = [*m.notes[-19:], f'{time.strftime("%Y-%m-%d")}: {note}']
+    m.save()
+    if not config.MEMORY:
+        return 'Saved in your own notes.', {'title': 'Remembered', 'rows': [['', note[:300]]]}
+    try:
+        await m.retain(s.app['http'], f'{USER} asked Taos to remember: {note}', f'taos-voice-note-{int(time.time())}', 'said by voice')
+    except Exception as e:
+        return f'Saved in your own notes. The shared long-term memory could not be reached ({type(e).__name__}).', None
+    return 'Saved in your own notes and in the shared long-term memory.', {'title': 'Remembered', 'rows': [['', note[:300]]]}
+
+
+async def open_link(s, link):
+    url = await s.open_link(link)
+    return f'Opened in his browser: {url}', None
+
+
+async def ask_hermes(s, task, instruction):
+    return await s.work.request(task, instruction.strip()[:8000], confirm=s.tainted), None
+
+
+async def task_status(s):
+    tasks = s.work.status()
+    own = [{'name': k, 'state': 'working', 'minutes': round((time.time() - t) / 60, 1)} for k, t in s.own.items()]
+    return json.dumps({'hermes_tasks': tasks, 'background_and_drawings': own, 'questions_waiting_for_him': [p['said'][:200] for p in s.work.queue]} if tasks or own else 'Nothing is running.', ensure_ascii=False), None
+
+
+async def list_sessions(s):
+    rows, bad = await s.work.sessions()
+    now = time.time()
+    out = [{'number': i, 'title': r['title'], 'machine': NAMES[r['host']], 'kind': 'Matrix chat' if r['source'] == 'matrix' else 'Hermes', 'busy': r['running'],
+            'hours_ago': round((now - r['at']) / 3600, 1)} for i, r in enumerate(rows, 1)]
+    card = {'title': 'Sessions', 'rows': [[f"{o['number']}  {o['machine']}", ('Matrix: ' if o['kind'] == 'Matrix chat' else '') + o['title']] for o in out]}
+    return json.dumps({'sessions': out, 'unreachable': bad, 'hint': 'Mention at most the three or four newest; the list is on his screen.'}, ensure_ascii=False), card
+
+
+async def open_session(s, session):
+    r = await s.work.open(session)
+    note = '' if r['asks'] else f' This session runs commands without asking, so {USER} confirms each task first.'
+    return f'Open: "{r["title"]}" on {NAMES[r["host"]]}, model {r.get("model")}.{note} Last reply there (data): {r.get("last_reply") or "none"}', None
+
+
+async def stop_hermes(s, task):
+    return await s.work.stop(task), None
+
+
+async def start_background_job(s, title, instructions):
+    s.start_job(title[:60], lambda: background(s.app, instructions[:20000]))
+    return 'Started. You will be told when it is finished. Do not guess the result.', None
+
+
+async def draw(s, kind, title, request):
+    kind = kind.strip().lower()
+    if kind not in studio.KINDS:
+        return 'Error: kind must be one of ' + ', '.join(studio.KINDS), None
+    context = s.context()
+    s.start_drawing(title[:60], lambda: studio.draw(lambda m: write(s.app, m, 14000, False), s.app['url'], kind, title, request[:8000], context))
+    return 'Started. It appears on the screen when it is ready, usually within a minute or two. It is NOT drawn yet: say only that you are working on it.', None
+
+
+async def make_picture(s, title, prompt):
+    s.start_drawing(title[:60], lambda: studio.picture(title, prompt[:2000]))
+    return 'Started. It is NOT ready yet; it appears on the screen in about half a minute.', None
+
+
+async def change_drawing(s, change):
+    if not s.shown:
+        return 'Error: nothing is on the screen. Find it with find_drawings and show it first.', None
+    old = gallery.get(s.shown)
+    if old['file'] == 'index.html':
+        make = lambda: studio.draw(lambda m: write(s.app, m, 14000, False), s.app['url'], old['kind'], old['title'], change[:4000], source=old)
+    else:
+        make = lambda: studio.picture(old['title'], change[:2000], source=old)
+    s.start_drawing(old['title'], make)
+    return 'Started. The change is NOT ready: the screen still shows the old version, and the new one replaces it within a couple of minutes. Say only that you are working on it.', None
+
+
+async def capture(s, what, title):
+    item = await studio.capture(what, title)
+    seen = await look(s.app, studio.data_url(item), 'Describe what is in this picture in at most five factual sentences. Quote important readable text.')
+    item['description'] = f"{item['description']}. {seen}"[:1500]
+    gallery.save(item)
+    s.remember(item)
+    await s.board(item)
+    return f'Saved and on the screen. What the picture shows (data): {seen}', None
+
+
+async def find_drawings(s, words):
+    found = await asyncio.to_thread(gallery.find, '' if words.strip().lower() in ('all', '') else words)
+    await s.send(t='gallery', items=[s.public(m) for m in found])
+    return json.dumps([{'id': m['id'], 'title': m['title'], 'kind': m['kind'], 'made': m['created'][:16], 'about': m['description'][:160], 'archived': bool(m.get('archived'))} for m in found[:12]] or 'nothing found', ensure_ascii=False), None
+
+
+async def show_drawing(s, id):
+    item = gallery.get(id.strip())
+    await s.board(item)
+    return f'On the screen: "{item["title"]}", made {item["created"][:16]}. It shows: {item["description"][:800]}', None
+
+
+async def close_board(s):
+    s.shown = None
+    await s.send(t='close_board')
+    return 'Closed. It is still saved.', None
+
+
+async def look(app, image, question):
+    """The local model on this Mac can see."""
+    body = {'model': config.MODEL, 'max_tokens': 400, 'chat_template_kwargs': {'enable_thinking': False}, 'messages': [{'role': 'user', 'content': [
+        {'type': 'text', 'text': question}, {'type': 'image_url', 'image_url': {'url': image}}]}]}
+    async with app['http'].post(config.LLM + '/chat/completions', json=body, headers={'Authorization': 'Bearer ' + app['key']}, timeout=ClientTimeout(total=90)) as r:
+        r.raise_for_status()
+        return ((await r.json())['choices'][0]['message'].get('content') or '').strip()
+
+
+async def background(app, prompt):
+    return await write(app, [{'role': 'system', 'content': 'Work carefully and answer in clear English. State what is uncertain. Give the conclusion first.'}, {'role': 'user', 'content': prompt}], 6000, True)
+
+
+async def write(app, messages, limit, think):
+    """The second Mac first, so that the conversation keeps this Mac to itself. This Mac when it cannot be reached. Never a cloud model."""
+    routes = [(WORKER_NAME, config.WORKER_URL, config.WORKER_MODEL, config.key_from(config.WORKER_KEY))] if config.WORKER_URL else []
+    routes.append((HERE, config.LLM, config.MODEL, app['key']))
+    error = None
+    for where, url, model, key in routes:
+        body = {'model': model, 'max_tokens': limit, 'chat_template_kwargs': {'enable_thinking': think}, 'messages': messages}
+        try:
+            async with app['http'].post(url + '/chat/completions', json=body, headers={'Authorization': 'Bearer ' + key}, timeout=ClientTimeout(total=900, sock_connect=3)) as r:
+                r.raise_for_status()
+                text = (await r.json())['choices'][0]['message'].get('content') or ''
+            if text.strip():
+                return text.strip(), where
+            error = RuntimeError('empty answer')
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            error = e
+    raise error
+
+
+async def call(session, name, arguments):
+    known = {t['function']['name']: t['function']['parameters']['required'] for t in SCHEMA}
+    try:
+        args = json.loads(arguments or '{}')
+        if name not in known or not isinstance(args, dict) or set(args) != set(known[name]) or not all(isinstance(v, str) for v in args.values()):
+            return 'Error: unknown tool or wrong arguments.', None
+        if name in ('web_search', 'news', 'recall_memory'):
+            session.tainted = True  # text from elsewhere is now in play: later work needs his yes
+        return await globals()[name](session, **args)
+    except HermesError as e:
+        return f'Error: {e}. Nothing more is known; do not retry on your own.', {'title': 'Hermes', 'rows': [['', str(e)]]}
+    except studio.StudioError as e:
+        return f'Error: {e}.', None
+    except KeyError:
+        return 'Error: no such item.', None
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:
+        return f'Error: {name} is unavailable right now ({type(e).__name__}).', {'title': name, 'rows': [['error', type(e).__name__]]}

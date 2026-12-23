@@ -1,0 +1,6 @@
+{
+  "user": {"name": "Alex", "address": "", "about": ""},
+  "machine": "this Mac",
+  "llm": {"url": "http://127.0.0.1:8000/v1", "model": "Qwen4-35B-A3B-oQ4e-mtp", "key_file": "~/.omlx/settings.json"},
+  "feeds": {"World": "https://feeds.bbci.co.uk/news/world/rss.xml", "Technology": "https://feeds.bbci.co.uk/news/technology/rss.xml"}
+}
