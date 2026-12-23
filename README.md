@@ -2,7 +2,9 @@
 
 A voice assistant for the Mac that lives entirely on the Mac. You talk, he answers, and nothing you say leaves the machine: hearing, thinking and speaking all run locally on Apple Silicon.
 
-<!-- demo -->
+[![Taos reading the news and drawing a chart](docs/demo.gif)](docs/demo.mp4)
+
+**[Watch the demo with sound](docs/demo.mp4)** (1 min 19 s): the news, an interruption, a web page, something to remember and a drawing. One continuous take on one Mac; only the end is trimmed and the microphone level raised.
 
 ## What he does
 
