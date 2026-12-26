@@ -1,3 +1,5 @@
+<img src="docs/icon.png" width="128" alt="Taos icon: a green dragon above a microphone">
+
 # Taos voice
 
 A voice assistant for the Mac that lives entirely on the Mac. You talk, he answers, and nothing you say leaves the machine: hearing, thinking and speaking all run locally on Apple Silicon.
