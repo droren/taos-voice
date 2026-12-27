@@ -2,6 +2,8 @@
 
 The source code in this repository is under the MIT licence (`LICENSE`). It uses the work of others, listed here. Models and Python packages are **not** part of this repository: they are downloaded by you, under their own terms.
 
+**The icon** (`app/Taos.icns`, `docs/icon.png`) is the logo of [velvetguy.se](https://velvetguy.se), © 2026 droren. You are welcome to use it; please credit velvetguy.se.
+
 ## Read this before you redistribute
 
 - **GPL-3.0:** the speech synthesis uses `phonemizer-fork` and the `espeak-ng` library inside `espeakng-loader`. This repository does not contain them. If you ship an app or image that bundles them, GPL-3.0 applies to that distribution.

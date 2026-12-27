@@ -1,3 +1,5 @@
+<img src="docs/icon.png" width="128" alt="Taos icon: a green dragon above a microphone">
+
 # Taos voice
 
 A voice assistant for the Mac that lives entirely on the Mac. You talk, he answers, and nothing you say leaves the machine: hearing, thinking and speaking all run locally on Apple Silicon.
@@ -106,5 +108,7 @@ The other `e2e_*.py` files need a running server and are described at the top of
 ## Licence
 
 MIT, see `LICENSE`. Models and packages have their own licences, among them **GPL-3.0** for the pronunciation library and **CC-BY-4.0** for Parakeet. The complete list is in [`THIRD_PARTY.md`](THIRD_PARTY.md); read it before you redistribute a bundled app.
+
+**The icon** (`app/Taos.icns`, `docs/icon.png`) is the logo of [velvetguy.se](https://velvetguy.se), © 2026 droren. You are welcome to use it; please credit velvetguy.se.
 
 Speech recognition: *parakeet-tdt-0.6b-v3 by NVIDIA, CC-BY-4.0, converted to MLX by mlx-community.*
