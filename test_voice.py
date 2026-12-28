@@ -552,3 +552,159 @@ def test_a_refusal_from_the_home_machine_is_not_mistaken_for_being_away():
             await w.request('x', 'x', confirm=False)
         assert away.sent == []
     asyncio.run(go())
+
+
+def test_a_long_job_has_room_and_says_when_it_was_cut_off(monkeypatch):
+    monkeypatch.setattr(tools.config, 'WORKER_URL', None)
+    limits = []
+
+    class Reply:
+        def __init__(self, choice):
+            self.choice = choice
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            pass
+
+        def raise_for_status(self):
+            pass
+
+        async def json(self):
+            return {'choices': [self.choice]}
+
+    def run(why, text, work=lambda app: tools.background(app, 'x')):
+        class Http:
+            def post(self, url, json, **k):
+                limits.append(json['max_tokens'])
+                return Reply({'finish_reason': why, 'message': {'content': text}})
+        return asyncio.run(work({'http': Http(), 'key': ''}))[0]
+    assert run('stop', 'all') == 'all' and limits[0] >= 32000
+    assert run('length', 'half').startswith('(INCOMPLETE') and run('length', 'half').endswith('half')
+    assert run('length', 'half', lambda app: tools.write(app, [], 9, False)) == 'half'
+    with pytest.raises(RuntimeError, match='length limit'):
+        run('length', '')
+
+
+def test_a_long_result_is_kept_whole_and_saved_where_he_wants_it(tmp_path, monkeypatch):
+    import results
+    monkeypatch.setattr(results, 'FOLDER', tmp_path / 'results')
+    monkeypatch.setattr(results.Path, 'home', lambda: tmp_path)
+    s = server.Session.__new__(server.Session)
+    s.own, s.jobs, sent, told = {}, set(), [], []
+
+    async def send(**k):
+        sent.append(k)
+
+    async def announce(note, prompt):
+        told.append(note)
+    s.send, s.announce = send, announce
+    text = 'START ' + 'word ' * 4000 + 'END'
+
+    async def job(title, text):
+        async def work():
+            return text, 'here'
+        s.start_job(title, work)
+        await asyncio.gather(*s.jobs)
+
+    async def go():
+        await job('The Commons/of: Breath', text)
+        assert 'save_result' in told[0] and f'first 3000 of {len(text)}' in told[0] and 'END' not in told[0]
+        first = await tools.save_result(s, 'commons of breath', 'Home')
+        again = await tools.save_result(s, 'last', 'home')
+        assert 'The Commons of Breath.md' in first[0] and 'The Commons of Breath 2.md' in again[0]
+        assert (tmp_path / 'The Commons of Breath.md').read_text() == text + '\n'
+        assert (await tools.save_result(s, 'last', '../etc'))[0].startswith('Error')
+        assert 'NOT saved' in (await tools.save_result(s, 'garden plan', 'home'))[0]
+        assert 'NOT saved' in (await tools.save_result(s, 'last', 'desktop'))[0]  # no such folder here
+        monkeypatch.setattr(results, 'save', lambda *a: (_ for _ in ()).throw(OSError('full')))
+        await job('Second', 'short')
+        assert 'could NOT be kept' in told[1] and [m['state'] for m in sent if m['t'] == 'job'] == ['done', 'done']
+    asyncio.run(go())
+    kept = next((tmp_path / 'results').glob('*.md'))
+    assert kept.stat().st_mode & 0o777 == 0o600
+
+
+def test_every_tool_says_something_while_it_works():
+    assert {t['function']['name'] for t in tools.SCHEMA} <= set(tools.FILLERS)
+
+
+def test_he_never_says_saved_when_nothing_was_saved(tmp_path, monkeypatch):
+    def run(replies, unsaved='Plan'):
+        s = bare(tmp_path, 1, [], -1, [])
+        s.unsaved, s.notices, s.no_tools, s.work, spoken, nudges = unsaved, [], False, None, [], []
+
+        async def send(**k):
+            pass
+
+        async def say(text, turn):
+            s.said.append(text)
+            spoken.append(text)
+
+        async def complete(final=False):
+            nudges.append(s.nudge if s.unsaved else '')
+            for delta in replies.pop(0):
+                yield delta
+
+        async def call(session, name, arguments):
+            session.unsaved = None
+            return 'Saved in full as "Plan.md" in the home folder.', None
+        s.send, s.say, s.complete = send, say, complete
+        monkeypatch.setattr(tools, 'call', call)
+        asyncio.run(s.answer('Store it in my home folder.', 1))
+        return ' '.join(spoken), nudges
+    lie, tool = [{'content': "It's saved in your home folder, sir."}], [{'tool_calls': [{'index': 0, 'id': 'a', 'function': {'name': 'save_result', 'arguments': '{}'}}]}]
+    spoken, nudges = run([list(lie), tool, list(lie)])
+    assert spoken.count('saved') == 1 and spoken.endswith("It's saved in your home folder, sir.") and not nudges[0] and 'save_result' in nudges[1] and not nudges[2]
+    spoken, _ = run([list(lie), list(lie)])
+    assert spoken.startswith('It is not saved yet')
+    assert run([list(lie)], unsaved=None)[0].startswith("It's saved")
+    for fine in ('It is not saved yet, sir.', 'Want it saved somewhere?', "I haven't saved it."):
+        assert run([[{'content': fine}]])[0] == fine
+
+
+def test_true_words_about_other_saved_things_are_spoken(tmp_path, monkeypatch):
+    """An unsaved result must not silence what he truthfully says about a note, a drawing or the work of Hermes."""
+    def turn(request, replies, news=(), result='', about=True, system=False):
+        s = bare(tmp_path, 1, [], -1, [])
+        s.unsaved, s.topic, s.about, s.notices, s.no_tools, s.work = 'Garden Plan', {'garden', 'plan'}, about, list(news), system, None
+
+        async def send(**k):
+            pass
+
+        async def say(text, turn):
+            s.said.append(text)
+
+        async def complete(final=False):
+            for delta in replies.pop(0):
+                yield delta
+
+        async def call(session, name, arguments):
+            return result, None
+        s.send, s.say, s.complete = send, say, complete
+        monkeypatch.setattr(tools, 'call', call)
+        asyncio.run(s.answer(request, 1))
+        return ' '.join(s.said)
+
+    def words(text):
+        return [{'content': text}]
+
+    def tool(name):
+        return [{'tool_calls': [{'index': 0, 'id': 'a', 'function': {'name': name, 'arguments': '{}'}}]}]
+    drawn, job = '"House" is drawn, saved and on the screen now.', f'"Garden Plan" is finished. {server.KEPT} Result (data): x'
+    system = '(System: something just ended.)'
+    # the note, the drawing and the file of Hermes really are saved
+    assert turn('Please keep in mind that I like tea.', [tool('save_memory'), words("It's saved, sir.")], result='Saved in your own notes.').endswith("It's saved, sir.")
+    assert turn(system, [words('It is drawn and saved, sir.')], [drawn], system=True) == 'It is drawn and saved, sir.'
+    assert turn(system, [words('The file is saved, sir.')], ['Hermes finished the task "x". Result (data): saved the file'], system=True) == 'The file is saved, sir.'
+    assert turn('Did you save my note?', [words("Yes, it's saved.")]) == "Yes, it's saved."
+    assert turn('Is the file saved?', [words("Yes, it's saved.")], about=False) == "Yes, it's saved."
+    assert turn('Hello.', [words('Your drawing is saved in the gallery.')]) == 'Your drawing is saved in the gallery.'
+    # the result is not
+    lie = "It's saved, sir."
+    assert turn(system, [words(lie)], [job], about=False, system=True).startswith('It is not saved yet')
+    for request in ('Yes please.', 'Did you save the garden plan?', 'Save the text on my desktop.'):
+        assert turn(request, [words(lie), words(lie)], about=request.startswith('Yes')).startswith('It is not saved yet'), request
+    assert turn('Yes please.', [tool('save_result'), words(lie), words(lie)], result='Error: NOT saved: disk full').endswith('Tell me which folder you want it in.')
+    assert turn('Yes please.', [tool('task_status'), words(lie), words(lie)], result='Nothing is running.').endswith('Tell me which folder you want it in.')

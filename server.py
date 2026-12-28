@@ -20,6 +20,7 @@ from aiohttp import ClientSession, ClientTimeout, TCPConnector, WSMsgType, web
 import config
 import gallery
 import memory
+import results
 import studio
 import tools
 from config import ADDRESS, ARCHIVE_NAME, HERE, HOME, HOME_HOST, MODEL, STATE, USER, WORKER_NAME
@@ -75,6 +76,22 @@ def persona():
 
 
 PERSONA = persona()
+
+
+KEPT = 'It is NOT saved in any folder of his yet: when he wants that, call save_result, and say that it is saved only after save_result has answered.'
+
+
+SAVED = re.compile(r"\b(saved|stored)\b|\bI(?:'ve| have) (?:put|written|placed)\b", re.I)
+NOT_SAVED = re.compile(r"\b(?:not|never|nothing|once|when|until|after|if)\b|n't\b|\?\s*$", re.I)
+
+
+# What else can be saved, and an order to save a text
+OTHER = re.compile(r'\b(notes?|remember\w*|remind\w*|memor\w+|draw\w*|diagrams?|charts?|sketch\w*|pictures?|photos?|images?|screenshots?|gallery|hermes|links?|games?|demos?)\b', re.I)
+ORDER = re.compile(r'^(?!\W*(?:did|was|is|are|has|have)\b)(?=.*\b(?:save|store|put|write|keep)\b).*\b(?:folder|file|catalog(?:ue)?|desktop|documents?|downloads?|text|result|report)\b', re.I | re.S)
+
+
+def long_words(text):
+    return set(re.findall(r'\w{4,}', text.lower()))
 
 
 class Speech:
@@ -273,9 +290,31 @@ class Session:
                 await self.say(f'I am sorry{", " + ADDRESS if ADDRESS else ""}. My reasoning engine did not answer.', turn)
                 await self.send(t='end', turn=turn)
 
+    unsaved = None  # title of a finished job that is in no folder of his yet
+    topic = frozenset()  # the words of its title and heading
+    about = False  # the conversation is about that result, not about something else that was saved
+    nudge = ''
+
+    def follow_topic(self, request, news):
+        """Does this turn concern the unsaved result? When in doubt he is left to speak."""
+        if news or request.startswith('(System:'):
+            self.about = bool(news) and all(KEPT in n for n in news)
+        elif self.topic & long_words(request):
+            self.about = True
+        elif OTHER.search(request):
+            self.about = False
+        elif ORDER.search(request):
+            self.about = True
+
+    def false_claim(self, sentence):
+        """The model sometimes says that it saved a text without doing it. That sentence is never spoken."""
+        if not (self.unsaved and self.about) or OTHER.search(sentence) and not self.topic & long_words(sentence):
+            return False
+        return bool(SAVED.search(sentence) and not NOT_SAVED.search(sentence))
+
     async def answer(self, text, turn):
         started, first_audio = time.perf_counter(), None
-        self.said, self.heard, self.steps, self.tainted = [], -1, [], False
+        self.said, self.heard, self.steps, self.tainted, self.nudge = [], -1, [], False, ''
         gap, self.memory.last = time.time() - self.memory.last, time.time()
         self.gap = f' The previous exchange was {gap / 3600:.0f} hours ago.' if gap > 5400 else ''
         await self.send(t='user', text=text)
@@ -283,6 +322,7 @@ class Session:
         self.record('system' if text.startswith('(System:') else 'user', text)
         # Results stand next to the question and stay in the history, so an old one is never taken for a new one.
         news, self.notices = self.notices, []
+        self.follow_topic(text, news)
         text = '\n'.join([*(f'(New result: {n})' for n in news), text])
         if self.history and self.history[-1]['role'] == 'user':  # he paused and went on before hearing anything: one thought
             text = self.history.pop()['content'] + '\n' + text
@@ -290,7 +330,7 @@ class Session:
         base = len(self.history)
         try:
             for step in range(5):
-                buffer, content, calls, spoken = '', '', {}, False
+                buffer, content, calls, spoken, wrong = '', '', {}, False, False
                 start, before = len(self.said), {plain(t) for t in self.said}
                 async for delta in self.complete(final=step == 4 or self.no_tools):
                     if turn != self.turn:
@@ -306,6 +346,9 @@ class Session:
                         continue
                     ready, buffer = split_ready(buffer, not self.said)
                     for sentence in ready:
+                        wrong = self.false_claim(sentence)
+                        if wrong:
+                            break
                         spoken = True
                         if plain(sentence) in before:  # already said before the lookup
                             continue
@@ -313,7 +356,15 @@ class Session:
                         if first_audio is None:
                             first_audio = time.perf_counter() - started
                             await self.send(t='metric', name='reply', ms=round(first_audio * 1000))
+                    if wrong:
+                        break
                 raw = RAW_CALL.search(buffer)
+                if turn == self.turn and (wrong or not raw and self.false_claim(buffer)):
+                    if self.nudge or step == 4 or self.no_tools:
+                        await self.say('It is not saved yet. Tell me which folder you want it in.', turn)
+                        break
+                    self.nudge = f' You were about to say that something is saved. That is not true: "{self.unsaved}" is in no folder of his. If he wants it saved, call save_result now.'
+                    continue
                 if raw:
                     for i, (name, arguments) in enumerate(raw_calls(content)):
                         calls.setdefault(100 + i, {'id': '', 'name': name, 'arguments': arguments})
@@ -339,6 +390,8 @@ class Session:
                 for i, c in calls.items():
                     await self.send(t='tool', name=c['name'], state='run')
                     result, card = await tools.call(self, c['name'], c['arguments'])
+                    if c['name'] != 'save_result' and not result.startswith('Error') and SAVED.search(result):
+                        self.about = False  # something else was saved, so he may say so
                     await self.send(t='tool', name=c['name'], state='done', card=card)
                     self.history.append({'role': 'tool', 'tool_call_id': c['id'] or f'call_{i}', 'content': result})
             await self.send(t='end', turn=turn)
@@ -384,7 +437,7 @@ class Session:
             extra += f' On the screen: item {self.shown}.'
         if self.work.pending:
             extra += f" He is being asked separately, so do not repeat or rephrase the question. It waits for his plain yes or no: {self.work.pending['said'][:500]}"
-        messages[i] = {'role': 'user', 'content': f"{messages[i]['content']}\n\n{extra})"}
+        messages[i] = {'role': 'user', 'content': f"{messages[i]['content']}\n\n{extra}{self.nudge if self.unsaved else ''})"}
         body = dict(model=MODEL, messages=messages, stream=True, max_tokens=700, temperature=0.6, chat_template_kwargs={'enable_thinking': False})
         if not final:
             body['tools'] = tools.SCHEMA
@@ -460,7 +513,15 @@ class Session:
             try:
                 await self.own_changed()
                 text, where = await work()
-                note = f'"{title}" is finished. Result (data): {text[:3000]}'
+                try:
+                    await asyncio.to_thread(results.save, title, text)
+                    kept, self.unsaved = KEPT, title
+                    self.topic = long_words(title + ' ' + ' '.join(re.findall(r'(?m)^#+ (.*)', text)[:2]))
+                except OSError as e:
+                    print('result not kept:', repr(e), flush=True)
+                    kept = 'The complete text could NOT be kept as a file; it is only on the screen.'
+                part = f'the first 3000 of {len(text)} characters, ' if len(text) > 3000 else ''
+                note = f'"{title}" is finished. {kept} Result ({part}data): {text[:3000]}'
                 await self.send(t='job', title=title, state='done', text=text, where=where, seconds=round(time.time() - started))
             except Exception as e:
                 note = f'"{title}" failed: {type(e).__name__}.'

@@ -78,6 +78,7 @@ Microphone → Silero VAD → Parakeet → Qwen on oMLX → Kokoro → sound, ca
 | `memory.py` | The running conversation, summaries, search in earlier talks |
 | `tools.py` | What he can look up |
 | `work.py`, `hermes_link.py` | Work in Hermes sessions, and your consent |
+| `results.py` | Complete texts from background jobs, and saving them where you want them |
 | `studio.py`, `gallery.py` | Drawings, pictures, screenshots, and where they are kept |
 | `ui/index.html` | The face. It is driven by the sound being played, so face and voice cannot drift apart |
 | `app/main.swift` | The Mac app: starts the server and stops it on quit |
