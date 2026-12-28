@@ -13,6 +13,7 @@ from aiohttp import ClientTimeout, ThreadedResolver
 
 import config
 import gallery
+import results
 import studio
 from config import HERE, HOME, HOME_HOST, MATRIX, USER, WORKER_NAME
 from hermes_link import NAMES, HermesError
@@ -43,6 +44,7 @@ SCHEMA = [
     _tool('task_status', 'What is running right now: Hermes tasks, background jobs and drawings, with their latest step. Use for any question about progress.'),
     _tool('stop_hermes', 'Stop a Hermes task.', task='The name of the task, or "all"'),
     _tool('start_background_job', 'Hand a longer analysis, plan, comparison or text to a second AI that thinks carefully. It has no tools and sees only your instructions. The result is announced later.', title='Two to five words', instructions='Complete, self-contained instructions with all needed facts'),
+    _tool('save_result', 'Put the complete text of a finished background job in a folder of his as a file. Use when he wants to have, keep or save such a text. Never write the text out yourself. Any other long text that should become a file: start_background_job first.', title='The title of the job, or "last"', place='One of: ' + ', '.join(results.PLACES)),
     _tool('draw', 'Draw on the screen: charts, network diagrams, sketches, web layouts, visualisations, demos, game prototypes. Look up missing facts first. It appears after a moment and is saved.', kind='One of: ' + ', '.join(studio.KINDS), title='Two to five words', request='What it should show, with every fact and number it needs'),
     _tool('make_picture', 'Generate a photo-like or painted picture. Not for diagrams or text.', title='Two to five words', prompt='Detailed description in English'),
     _tool('change_drawing', 'Change the drawing or picture that is on the screen. The old version is kept.', change='What to change'),
@@ -59,7 +61,7 @@ FILLERS = {
     'home_status': 'Let me look at the house.', 'news': 'Let me see what the world is up to.', 'web_search': 'One moment, I will look that up.',
     'ask_hermes': 'Right away.', 'list_sessions': 'Let me look at your sessions.', 'open_session': 'Opening it now.', 'stop_hermes': 'Stopping it.', 'open_link': 'Opening it.', 'task_status': 'Let me check.',
     'draw': 'Let me sketch that.', 'make_picture': 'Let me paint that.', 'change_drawing': 'Changing it.', 'capture': 'One moment.', 'find_drawings': 'Let me look through the gallery.', 'show_drawing': 'Here it is.', 'close_board': 'Of course.',
-    'recall_memory': 'Let me think back.', 'save_memory': 'Let me write that down.', 'start_background_job': 'I will put some proper thought into that.'}
+    'recall_memory': 'Let me think back.', 'save_memory': 'Let me write that down.', 'save_result': 'Saving it.', 'start_background_job': 'I will put some proper thought into that.'}
 
 
 async def home_status(s):
@@ -182,6 +184,20 @@ async def start_background_job(s, title, instructions):
     return 'Started. You will be told when it is finished. Do not guess the result.', None
 
 
+async def save_result(s, title, place):
+    place = place.strip().lower()
+    if place not in results.PLACES:
+        return 'Error: place must be one of ' + ', '.join(results.PLACES), None
+    try:
+        path = await asyncio.to_thread(results.copy, title, place)
+    except OSError as e:
+        return f'Error: NOT saved: {e.strerror or e}', None
+    if not path:
+        return 'Error: NOT saved: there is no finished result with that title.', None
+    s.unsaved = None
+    return f'Saved in full as "{path.name}" in the {place} folder on {HERE}.', None
+
+
 async def draw(s, kind, title, request):
     kind = kind.strip().lower()
     if kind not in studio.KINDS:
@@ -245,8 +261,11 @@ async def look(app, image, question):
         return ((await r.json())['choices'][0]['message'].get('content') or '').strip()
 
 
+JOB_TOKENS = 32000  # thinking counts too: with 6000 a long text was cut off, or never begun
+
+
 async def background(app, prompt):
-    return await write(app, [{'role': 'system', 'content': 'Work carefully and answer in clear English. State what is uncertain. Give the conclusion first.'}, {'role': 'user', 'content': prompt}], 6000, True)
+    return await write(app, [{'role': 'system', 'content': 'Work carefully and answer in clear English. State what is uncertain. Give the conclusion first.'}, {'role': 'user', 'content': prompt}], JOB_TOKENS, True)
 
 
 async def write(app, messages, limit, think):
@@ -257,12 +276,15 @@ async def write(app, messages, limit, think):
     for where, url, model, key in routes:
         body = {'model': model, 'max_tokens': limit, 'chat_template_kwargs': {'enable_thinking': think}, 'messages': messages}
         try:
-            async with app['http'].post(url + '/chat/completions', json=body, headers={'Authorization': 'Bearer ' + key}, timeout=ClientTimeout(total=900, sock_connect=3)) as r:
+            async with app['http'].post(url + '/chat/completions', json=body, headers={'Authorization': 'Bearer ' + key}, timeout=ClientTimeout(total=1800, sock_connect=3)) as r:
                 r.raise_for_status()
-                text = (await r.json())['choices'][0]['message'].get('content') or ''
+                choice = (await r.json())['choices'][0]
+            text, cut = choice['message'].get('content') or '', choice.get('finish_reason') == 'length'
             if text.strip():
+                if cut and think:  # first, because only the beginning is read to the model of the conversation
+                    text = '(INCOMPLETE: the text reached the length limit and stops before its end.)\n\n' + text
                 return text.strip(), where
-            error = RuntimeError('empty answer')
+            error = RuntimeError('the length limit was reached before the answer began' if cut else 'empty answer')
         except asyncio.CancelledError:
             raise
         except Exception as e:
