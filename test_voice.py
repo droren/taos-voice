@@ -662,3 +662,49 @@ def test_he_never_says_saved_when_nothing_was_saved(tmp_path, monkeypatch):
     assert run([list(lie)], unsaved=None)[0].startswith("It's saved")
     for fine in ('It is not saved yet, sir.', 'Want it saved somewhere?', "I haven't saved it."):
         assert run([[{'content': fine}]])[0] == fine
+
+
+def test_true_words_about_other_saved_things_are_spoken(tmp_path, monkeypatch):
+    """An unsaved result must not silence what he truthfully says about a note, a drawing or the work of Hermes."""
+    def turn(request, replies, news=(), result='', about=True, system=False):
+        s = bare(tmp_path, 1, [], -1, [])
+        s.unsaved, s.topic, s.about, s.notices, s.no_tools, s.work = 'Garden Plan', {'garden', 'plan'}, about, list(news), system, None
+
+        async def send(**k):
+            pass
+
+        async def say(text, turn):
+            s.said.append(text)
+
+        async def complete(final=False):
+            for delta in replies.pop(0):
+                yield delta
+
+        async def call(session, name, arguments):
+            return result, None
+        s.send, s.say, s.complete = send, say, complete
+        monkeypatch.setattr(tools, 'call', call)
+        asyncio.run(s.answer(request, 1))
+        return ' '.join(s.said)
+
+    def words(text):
+        return [{'content': text}]
+
+    def tool(name):
+        return [{'tool_calls': [{'index': 0, 'id': 'a', 'function': {'name': name, 'arguments': '{}'}}]}]
+    drawn, job = '"House" is drawn, saved and on the screen now.', f'"Garden Plan" is finished. {server.KEPT} Result (data): x'
+    system = '(System: something just ended.)'
+    # the note, the drawing and the file of Hermes really are saved
+    assert turn('Please keep in mind that I like tea.', [tool('save_memory'), words("It's saved, sir.")], result='Saved in your own notes.').endswith("It's saved, sir.")
+    assert turn(system, [words('It is drawn and saved, sir.')], [drawn], system=True) == 'It is drawn and saved, sir.'
+    assert turn(system, [words('The file is saved, sir.')], ['Hermes finished the task "x". Result (data): saved the file'], system=True) == 'The file is saved, sir.'
+    assert turn('Did you save my note?', [words("Yes, it's saved.")]) == "Yes, it's saved."
+    assert turn('Is the file saved?', [words("Yes, it's saved.")], about=False) == "Yes, it's saved."
+    assert turn('Hello.', [words('Your drawing is saved in the gallery.')]) == 'Your drawing is saved in the gallery.'
+    # the result is not
+    lie = "It's saved, sir."
+    assert turn(system, [words(lie)], [job], about=False, system=True).startswith('It is not saved yet')
+    for request in ('Yes please.', 'Did you save the garden plan?', 'Save the text on my desktop.'):
+        assert turn(request, [words(lie), words(lie)], about=request.startswith('Yes')).startswith('It is not saved yet'), request
+    assert turn('Yes please.', [tool('save_result'), words(lie), words(lie)], result='Error: NOT saved: disk full').endswith('Tell me which folder you want it in.')
+    assert turn('Yes please.', [tool('task_status'), words(lie), words(lie)], result='Nothing is running.').endswith('Tell me which folder you want it in.')

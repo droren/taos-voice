@@ -85,6 +85,15 @@ SAVED = re.compile(r"\b(saved|stored)\b|\bI(?:'ve| have) (?:put|written|placed)\
 NOT_SAVED = re.compile(r"\b(?:not|never|nothing|once|when|until|after|if)\b|n't\b|\?\s*$", re.I)
 
 
+# What else can be saved, and an order to save a text
+OTHER = re.compile(r'\b(notes?|remember\w*|remind\w*|memor\w+|draw\w*|diagrams?|charts?|sketch\w*|pictures?|photos?|images?|screenshots?|gallery|hermes|links?|games?|demos?)\b', re.I)
+ORDER = re.compile(r'^(?!\W*(?:did|was|is|are|has|have)\b)(?=.*\b(?:save|store|put|write|keep)\b).*\b(?:folder|file|catalog(?:ue)?|desktop|documents?|downloads?|text|result|report)\b', re.I | re.S)
+
+
+def long_words(text):
+    return set(re.findall(r'\w{4,}', text.lower()))
+
+
 class Speech:
     """All MLX audio models. STT and TTS share one thread; the VAD has its own so that interruptions stay fast."""
 
@@ -282,11 +291,26 @@ class Session:
                 await self.send(t='end', turn=turn)
 
     unsaved = None  # title of a finished job that is in no folder of his yet
+    topic = frozenset()  # the words of its title and heading
+    about = False  # the conversation is about that result, not about something else that was saved
     nudge = ''
+
+    def follow_topic(self, request, news):
+        """Does this turn concern the unsaved result? When in doubt he is left to speak."""
+        if news or request.startswith('(System:'):
+            self.about = bool(news) and all(KEPT in n for n in news)
+        elif self.topic & long_words(request):
+            self.about = True
+        elif OTHER.search(request):
+            self.about = False
+        elif ORDER.search(request):
+            self.about = True
 
     def false_claim(self, sentence):
         """The model sometimes says that it saved a text without doing it. That sentence is never spoken."""
-        return bool(self.unsaved and SAVED.search(sentence) and not NOT_SAVED.search(sentence))
+        if not (self.unsaved and self.about) or OTHER.search(sentence) and not self.topic & long_words(sentence):
+            return False
+        return bool(SAVED.search(sentence) and not NOT_SAVED.search(sentence))
 
     async def answer(self, text, turn):
         started, first_audio = time.perf_counter(), None
@@ -298,6 +322,7 @@ class Session:
         self.record('system' if text.startswith('(System:') else 'user', text)
         # Results stand next to the question and stay in the history, so an old one is never taken for a new one.
         news, self.notices = self.notices, []
+        self.follow_topic(text, news)
         text = '\n'.join([*(f'(New result: {n})' for n in news), text])
         if self.history and self.history[-1]['role'] == 'user':  # he paused and went on before hearing anything: one thought
             text = self.history.pop()['content'] + '\n' + text
@@ -365,6 +390,8 @@ class Session:
                 for i, c in calls.items():
                     await self.send(t='tool', name=c['name'], state='run')
                     result, card = await tools.call(self, c['name'], c['arguments'])
+                    if c['name'] != 'save_result' and not result.startswith('Error') and SAVED.search(result):
+                        self.about = False  # something else was saved, so he may say so
                     await self.send(t='tool', name=c['name'], state='done', card=card)
                     self.history.append({'role': 'tool', 'tool_call_id': c['id'] or f'call_{i}', 'content': result})
             await self.send(t='end', turn=turn)
@@ -489,6 +516,7 @@ class Session:
                 try:
                     await asyncio.to_thread(results.save, title, text)
                     kept, self.unsaved = KEPT, title
+                    self.topic = long_words(title + ' ' + ' '.join(re.findall(r'(?m)^#+ (.*)', text)[:2]))
                 except OSError as e:
                     print('result not kept:', repr(e), flush=True)
                     kept = 'The complete text could NOT be kept as a file; it is only on the screen.'
