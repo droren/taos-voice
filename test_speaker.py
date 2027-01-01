@@ -101,10 +101,11 @@ def test_follower():
     assert speaker.Follower().add(0.6, 48)  # one sure window is
 
 
-def ear(monkeypatch, sims):
+def ear(monkeypatch, sims, speech=600):
     """A session that hears endless sound; `sims` is how much each window resembles him."""
     s = server.Session.__new__(server.Session)
-    s.speech = type('S', (), dict(vad_pool=None, spk_pool=None, pool=None, probability=lambda self, f, st: (0.95, st), transcribe=lambda self, a: 'what time is it'))()
+    s.speech = type('S', (), dict(vad_pool=None, spk_pool=None, pool=None, probability=lambda self, f, st: (0.95 if (st or 0) < speech else 0.0, (st or 0) + 1),
+                                  transcribe=lambda self, a: 'Taos, what time is it'))()
     s.enrol = s.task = s.work = None
     s.playing, s.by_name, s.awake_until, s.cut, s.took = True, True, 0.0, 0, []
     s.reset_ear()
@@ -131,4 +132,9 @@ def test_television_does_not_interrupt(monkeypatch):
 
 def test_he_interrupts_over_the_television(monkeypatch):
     s = ear(monkeypatch, [0.0] * 6 + [0.6] * 8)
-    assert s.cut == 1 and s.took == ['what time is it']  # although the sound never paused
+    assert s.cut == 1 and s.took == ['Taos, what time is it']  # although the sound never paused
+
+
+def test_a_short_request_interrupts_too(monkeypatch):
+    s = ear(monkeypatch, [], speech=25)  # 0.8 s: no window of the voice filter fits
+    assert s.cut == 1 and s.took == ['Taos, what time is it']

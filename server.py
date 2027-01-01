@@ -352,6 +352,8 @@ class Session:
                     and await loop.run_in_executor(self.speech.spk_pool, speaker.stranger, audio):
                 await self.send(t='state', state='idle')  # a scrap of television; "stop", his name and answers to a question always pass
             elif self.was_awake or addressed(text):
+                if follow is not None and follow.first is None:  # too short for the voice filter, so nothing has stopped him yet
+                    await self.noticed()
                 await self.take(text)
             else:  # not meant for Taos: neither kept nor shown
                 await self.send(t='state', state='idle')

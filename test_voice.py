@@ -207,13 +207,19 @@ def test_verdict_is_strict():
 class FakeLink:
     def __init__(self, asks=True, provider='omlx-worker'):
         self.watchers, self.sent, self.info, self.resumed = {}, [], {'approval_mode': 'manual' if asks else 'off', 'provider': provider, 'model': 'm'}, None
+        self.on = {}  # session -> provider
 
     async def rpc(self, method, **p):
         self.sent.append((method, p))
         if method == 'session.create':
-            return {'session_id': f's{sum(m == "session.create" for m, _ in self.sent)}'}
+            i = f's{sum(m == "session.create" for m, _ in self.sent)}'
+            self.on[i] = p.get('provider')
+            return {'session_id': i}
+        if method == 'session.mutate':
+            self.on[p['session_id']] = p['payload']['provider']
         if method == 'session.resume':
-            return self.resumed or {'info': self.info, 'revision': 1, 'execution_generation': 3}
+            on = self.on.get(p['session_id'])
+            return self.resumed or {'info': {**self.info, 'provider': f'custom:{on}'} if on else self.info, 'revision': 1, 'execution_generation': 3}
         return {'admission_id': 'a' + p['session_id'][1:]} if method == 'prompt.submit' else {}
 
     def count(self, method):
@@ -847,6 +853,16 @@ def test_work_moves_to_this_mac_while_the_second_one_is_busy(tmp_path, monkeypat
         assert [p['provider'] for m, p in link.sent if m == 'session.create'] == ['omlx-worker', 'omlx-here']
         moved = [(p['session_id'], p['payload']['provider']) for m, p in link.sent if m == 'session.mutate']
         assert moved == [('s1', 'omlx-here'), ('s1', 'omlx-worker')]
+
+        # After a restart nothing is remembered here; what Hermes says counts.
+        w2 = work.Work(None, w.file.parent, w.tell, w.ask, w.show)
+        w2.links = {'home': link}
+        await w2.request('new', 'more', confirm=False)
+        moved = [(p['session_id'], p['payload']['provider']) for m, p in link.sent if m == 'session.mutate']
+        assert moved[2:] == [('s2', 'omlx-worker')]
+        w2.runs.clear()
+        await w2.request('new', 'again', confirm=False)
+        assert link.count('session.mutate') == 3  # already where it belongs
     asyncio.run(go())
     flag.touch()
     assert config.spare_worker()

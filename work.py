@@ -152,11 +152,10 @@ class Work:
         row['asks'] = info.get('approval_mode') in ('manual', 'smart') and not info.get('yolo')
         row['model'], row['local'] = info.get('model'), is_local(info.get('provider'))
         pin = self._pin(row['host'])
-        if pin and row['title'].startswith(TITLE) and row['id'] not in self.runs and row['local'] and row.get('on', TASK_MODEL['provider']) != pin['provider']:
+        now = str(info.get('provider') or '').removeprefix('custom:')  # Hermes puts this in front of providers from its settings
+        if pin and row['title'].startswith(TITLE) and row['id'] not in self.runs and row['local'] and now != pin['provider']:
             await self.links[row['host']].rpc('session.mutate', session_id=row['id'], request_id=uuid.uuid4().hex, operation='model', payload=dict(pin),
                                               expected_revision=s['revision'], expected_generation=s['execution_generation'])  # an earlier task moves along
-            row['on'] = pin['provider']
-            self.store()
         return s
 
     async def _task(self, name, where=''):
@@ -176,7 +175,7 @@ class Work:
         if old and not (pin and old.get('local') is False and is_local(pin['provider']) and old['id'] not in self.runs):
             return old  # one that was made on a cloud model by mistake is replaced instead
         s = await self.links[host].rpc('session.create', title=f'{TITLE}: {name} {uuid.uuid4().hex[:4]}', **pin)
-        self.tasks[key_of(name)] = row = {'name': name, 'host': host, 'id': s['session_id'], 'title': f'{TITLE}: {name}', 'source': 'cli', 'at': time.time(), **({'on': pin['provider']} if pin else {})}
+        self.tasks[key_of(name)] = row = {'name': name, 'host': host, 'id': s['session_id'], 'title': f'{TITLE}: {name}', 'source': 'cli', 'at': time.time()}
         self.store()
         return row
 
