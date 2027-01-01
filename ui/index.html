@@ -149,7 +149,7 @@ process(i){const x=i[0][0];if(!x)return true;for(let j=0;j<x.length;j++){this.a+
 async function mic(on){
   if(on&&!micNode&&!searching){
     stream=await navigator.mediaDevices.getUserMedia({audio:sound(micId,true)});silentFrames=0;proven=false;
-    await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([worklet],{type:'text/javascript'})));
+    if(!ctx.earLoaded){await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([worklet],{type:'text/javascript'})));ctx.earLoaded=true}  // the name may be registered only once per context
     const src=ctx.createMediaStreamSource(stream);micNode=new AudioWorkletNode(ctx,'m');micAna=ctx.createAnalyser();micAna.fftSize=1024;src.connect(micNode);src.connect(micAna);
     micNode.port.onmessage=e=>{dead(e.data);if(micOn&&ws.readyState===1&&ws.bufferedAmount<65536)ws.send(e.data)};
   }
