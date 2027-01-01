@@ -14,6 +14,8 @@ from aiohttp import ClientTimeout, ThreadedResolver
 import config
 import gallery
 import results
+import search
+import sound as speakers
 import studio
 from config import HERE, HOME, HOME_HOST, MATRIX, USER, WORKER_NAME
 from hermes_link import NAMES, HermesError
@@ -31,14 +33,16 @@ def _tool(name, description, **props):
         'type': 'object', 'properties': {k: {'type': 'string', 'description': v} for k, v in props.items()}, 'required': list(props), 'additionalProperties': False}}}
 
 
+WHERE = f'The machine that does the work, "{HERE}" or "{HOME}". The one {USER} names. {HERE} for its own files and for ssh names that only work from there. Otherwise empty' if HOME_HOST else 'Leave empty'
 SCHEMA = [
     _tool('home_status', 'Live status of the home machines, scheduled jobs and open alerts.'),
     _tool('news', 'Current world news and AI news headlines.'),
-    _tool('web_search', 'Search the web. Use for current facts, products, documentation and anything you are not sure about.', query='Search words, in English unless the topic is Swedish or Danish'),
+    _tool('web_search', 'Search the web. Use for current facts, products, documentation and anything you are not sure about.', query='Search words, in English unless the topic is Swedish or Danish. They leave the house: no private names, addresses, machine names or secrets, unless he asks for exactly that'),
     _tool('recall_memory', f'Search all earlier conversations with {USER} and the long-term memory: plans, projects, decisions, machines, preferences. Use whenever he refers to something from before.', query='Several distinctive words, also synonyms'),
     _tool('save_memory', 'Remember something for good. Use when he asks you to remember or write something down, or when a plan is agreed.', note='The fact, plan or preference in full, self-contained sentences, with every condition he gave'),
     _tool('open_link', 'Open a web page in his browser. Use when he wants to see or read a page you found or recommended.', link='The number of a link from the latest results, or its exact address'),
-    _tool('ask_hermes', 'Have Hermes do hands-on work: commands, files, repositories, services, machines. Several tasks run side by side. The result is announced later.', task=f'A new name of two to four words for an independent job, or the exact name of an earlier task to follow up on it with its context, or "open" for the session {USER} opened', instruction=f'What {USER} asked for, complete and self-contained, in English'),
+    _tool('ask_hermes', 'Have Hermes do hands-on work: commands, files, repositories, services, machines. Several tasks run side by side. The result is announced later. Not for volume or loudspeakers: use sound.', task=f'A new name of two to four words for an independent job, or the exact name of an earlier or running task to follow up, add to or correct it, or "open" for the session {USER} opened', instruction=f'What {USER} asked for, complete and self-contained, in English', where=WHERE),
+    _tool('sound', f'The loudspeakers of {HERE} and your own voice, at once. Use when {USER} cannot hear you, or wants another volume or loudspeaker.', action='"status", "volume", "output" to change the loudspeaker, or "repair" when other sounds work but your voice is silent', value='For volume a number from 0 to 100, for output the name of the loudspeaker, otherwise empty'),
     _tool('list_sessions', f'List the recent Hermes sessions on {" and ".join([*([HOME] if HOME_HOST else []), HERE])}{", including the Matrix chat" if MATRIX else ""}.'),
     _tool('open_session', 'Open a session to continue it. Following ask_hermes calls go there.', session='The number from list_sessions, or "matrix" for his Matrix chat, or "voice" for your own session'),
     _tool('task_status', 'What is running right now: Hermes tasks, background jobs and drawings, with their latest step. Use for any question about progress.'),
@@ -59,7 +63,7 @@ MISSING = {name for on, names in (
 SCHEMA = [t for t in SCHEMA if t['function']['name'] not in MISSING]  # what is not set up is not offered
 FILLERS = {
     'home_status': 'Let me look at the house.', 'news': 'Let me see what the world is up to.', 'web_search': 'One moment, I will look that up.',
-    'ask_hermes': 'Right away.', 'list_sessions': 'Let me look at your sessions.', 'open_session': 'Opening it now.', 'stop_hermes': 'Stopping it.', 'open_link': 'Opening it.', 'task_status': 'Let me check.',
+    'ask_hermes': 'Right away.', 'sound': 'One moment.', 'list_sessions': 'Let me look at your sessions.', 'open_session': 'Opening it now.', 'stop_hermes': 'Stopping it.', 'open_link': 'Opening it.', 'task_status': 'Let me check.',
     'draw': 'Let me sketch that.', 'make_picture': 'Let me paint that.', 'change_drawing': 'Changing it.', 'capture': 'One moment.', 'find_drawings': 'Let me look through the gallery.', 'show_drawing': 'Here it is.', 'close_board': 'Of course.',
     'recall_memory': 'Let me think back.', 'save_memory': 'Let me write that down.', 'save_result': 'Saving it.', 'start_background_job': 'I will put some proper thought into that.'}
 
@@ -110,21 +114,24 @@ async def news(s):
 
 
 async def web_search(s, query):
-    async with s.app['http'].get(config.SEARCH, params={'q': query[:300], 'format': 'json'}, ssl=TLS, timeout=ClientTimeout(total=15)) as r:
-        r.raise_for_status()
-        hits = (await r.json()).get('results', [])[:6]
+    service, hits = await search.find(s.app['http'], TLS, config.SEARCH, query[:300])
     s.links = []
-    out = [{'link': s.add_link(h.get('url')), 'title': str(h.get('title'))[:160], 'text': str(h.get('content'))[:500], 'site': str(h.get('url')).split('/')[2] if '//' in str(h.get('url')) else '', 'date': h.get('publishedDate')} for h in hits]
-    return json.dumps(out or 'no results', ensure_ascii=False), {'title': query[:60], 'rows': [[h['site'], h['title'], h['link']] for h in out]}
+    out = [{'link': s.add_link(h['url']), 'title': h['title'], 'text': h['text'], 'site': h['url'].split('/')[2], 'date': h['date']} for h in hits]
+    return json.dumps(out or 'no results', ensure_ascii=False), {'title': f'{query[:60]}  ({service})', 'rows': [[h['site'], h['title'], h['link']] for h in out]}
 
 
 async def recall_memory(s, query):
-    async def long_term():
-        if not config.MEMORY:
-            return []
-        async with s.app['http'].post(config.MEMORY + '/recall', json={'query': query[:500], 'max_tokens': 1500}, timeout=ClientTimeout(total=8)) as r:
+    async def bank(url, most):
+        async with s.app['http'].post(url + '/recall', json={'query': query[:500], 'max_tokens': 1500}, timeout=ClientTimeout(total=8)) as r:
             r.raise_for_status()
-            return [str(h.get('text'))[:400] for h in (await r.json()).get('results', [])[:8]]
+            return [str(h.get('text'))[:400] for h in (await r.json()).get('results', [])[:most]]
+
+    async def long_term():
+        banks = [(config.MEMORY, 8)] * bool(config.MEMORY) + [(u, 5) for u in config.MEMORY_ALSO]
+        found = await asyncio.gather(*(bank(*b) for b in banks), return_exceptions=True)
+        if banks and all(isinstance(f, Exception) for f in found):
+            raise found[0]
+        return list(dict.fromkeys(t for f in found if not isinstance(f, Exception) for t in f))
     talks, facts = await asyncio.gather(asyncio.to_thread(s.memory.search, query), long_term(), return_exceptions=True)
     out = {'earlier_conversations': 'unavailable' if isinstance(talks, Exception) else talks or 'nothing found',
            'long_term_memory': 'unavailable' if isinstance(facts, Exception) else facts or 'nothing found'}
@@ -150,8 +157,33 @@ async def open_link(s, link):
     return f'Opened in his browser: {url}', None
 
 
-async def ask_hermes(s, task, instruction):
-    return await s.work.request(task, instruction.strip()[:8000], confirm=s.tainted), None
+async def ask_hermes(s, task, instruction, where):
+    return await s.work.request(task, instruction.strip()[:8000], s.tainted, where), None
+
+
+async def sound(s, action, value):
+    action = action.strip().lower()
+    if action == 'repair':
+        await s.send(t='rewire')
+        return 'Your sound path is being rebuilt, which takes a few seconds. Ask him whether he hears you now.', None
+    devices = await asyncio.to_thread(speakers.status)
+    now, done = next((d for d in devices if d['in_use']), None), True
+    if action == 'output':
+        device = speakers.pick(devices, value)
+        if not device:
+            return 'Error: unclear which one is meant. There are: ' + ', '.join(d['name'] for d in devices), None
+        done = await asyncio.to_thread(speakers.use, device)
+    elif action == 'volume':
+        number = re.search(r'\d+', value)
+        if not number or not now:
+            return 'Error: a number from 0 to 100 is needed.', None
+        done = await asyncio.to_thread(speakers.volume, now, int(number[0]))
+    elif action != 'status':
+        return 'Error: action must be status, volume, output or repair.', None
+    await asyncio.sleep(0.2)
+    after = [{k: v for k, v in d.items() if k != 'id'} for d in await asyncio.to_thread(speakers.status)]
+    rows = [[d['name'] + (' (in use)' if d['in_use'] else ''), 'muted' if d['muted'] else 'fixed' if d['volume'] is None else f"{d['volume']} %"] for d in after]
+    return ('' if done else 'Error: the loudspeaker refused. ') + 'Measured now: ' + json.dumps(after, ensure_ascii=False), {'title': 'Sound', 'rows': rows}
 
 
 async def task_status(s):
@@ -253,9 +285,9 @@ async def close_board(s):
 
 
 async def look(app, image, question):
-    """The local model on this Mac can see."""
-    body = {'model': config.MODEL, 'max_tokens': 400, 'chat_template_kwargs': {'enable_thinking': False}, 'messages': [{'role': 'user', 'content': [
-        {'type': 'text', 'text': question}, {'type': 'image_url', 'image_url': {'url': image}}]}]}
+    """The model of the conversation can see."""
+    body = config.body(config.LLM_PLACE, config.LLM_EXTRA, False, 400, model=config.MODEL, messages=[{'role': 'user', 'content': [
+        {'type': 'text', 'text': question}, {'type': 'image_url', 'image_url': {'url': image}}]}])
     async with app['http'].post(config.LLM + '/chat/completions', json=body, headers={'Authorization': 'Bearer ' + app['key']}, timeout=ClientTimeout(total=90)) as r:
         r.raise_for_status()
         return ((await r.json())['choices'][0]['message'].get('content') or '').strip()
@@ -268,13 +300,17 @@ async def background(app, prompt):
     return await write(app, [{'role': 'system', 'content': 'Work carefully and answer in clear English. State what is uncertain. Give the conclusion first.'}, {'role': 'user', 'content': prompt}], JOB_TOKENS, True)
 
 
-async def write(app, messages, limit, think):
-    """The second Mac first, so that the conversation keeps this Mac to itself. This Mac when it cannot be reached. Never a cloud model."""
-    routes = [(WORKER_NAME, config.WORKER_URL, config.WORKER_MODEL, config.key_from(config.WORKER_KEY))] if config.WORKER_URL else []
-    routes.append((HERE, config.LLM, config.MODEL, app['key']))
+async def write(app, messages, limit, think, temperature=None):
+    """The second Mac first, so that the conversation keeps this Mac to itself. Otherwise the model of the conversation,
+    but not if that is a cloud service and the second Mac is not: what was meant to stay at home does not leave because a machine is off."""
+    routes = [(WORKER_NAME, config.WORKER_URL, config.WORKER_MODEL, config.key_from(config.WORKER_KEY), config.WORKER_PLACE, config.WORKER_EXTRA)] if config.WORKER_URL else []
+    if not routes or config.LLM_PLACE != 'cloud' or config.WORKER_PLACE == 'cloud':
+        routes.append((config.where(config.LLM_PLACE, config.LLM, HERE), config.LLM, config.MODEL, app['key'], config.LLM_PLACE, config.LLM_EXTRA))
+    if len(routes) > 1 and config.LLM_PLACE == 'here' and config.spare_worker():
+        routes.reverse()
     error = None
-    for where, url, model, key in routes:
-        body = {'model': model, 'max_tokens': limit, 'chat_template_kwargs': {'enable_thinking': think}, 'messages': messages}
+    for where, url, model, key, place, extra in routes:
+        body = config.body(place, extra, think, limit, model=model, messages=messages, temperature=temperature)
         try:
             async with app['http'].post(url + '/chat/completions', json=body, headers={'Authorization': 'Bearer ' + key}, timeout=ClientTimeout(total=1800, sock_connect=3)) as r:
                 r.raise_for_status()

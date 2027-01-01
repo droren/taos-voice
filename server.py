@@ -17,10 +17,13 @@ import mlx.core as mx
 import numpy as np
 from aiohttp import ClientSession, ClientTimeout, TCPConnector, WSMsgType, web
 
+import approve
 import config
 import gallery
 import memory
 import results
+import search
+import speaker
 import studio
 import tools
 from config import ADDRESS, ARCHIVE_NAME, HERE, HOME, HOME_HOST, MODEL, STATE, USER, WORKER_NAME
@@ -49,12 +52,17 @@ HAVE = {t['function']['name'] for t in tools.SCHEMA}
 
 def persona():
     """The system message. Paragraphs about features that are not set up are left out."""
+    names = config.ssh_names() if config.HERMES and config.LLM_PLACE != 'cloud' else []
     parts = [
-        f'You are Taos, the private assistant and friend of {USER}, running entirely on {USER}\'s own hardware. Your name is Taos, pronounced like "towse".',
-        f'What you are made of, as facts: your thinking in this conversation is {MODEL} on {HERE}. You hear with Parakeet and speak with Kokoro, also on {HERE}. '
-        + (f'Background jobs and drawings run on {WORKER_NAME}. ' if config.WORKER_URL else '') + 'None of that uses cloud models or cloud tokens. '
+        f'You are Taos, the private assistant and friend of {USER}. Your name is Taos, pronounced like "towse".',
+        f'What you are made of, as facts: your thinking in this conversation is {MODEL} on {config.where(config.LLM_PLACE, config.LLM, HERE)}. You hear with Parakeet and speak with Kokoro, both on {HERE}. '
+        + (f'Background jobs and drawings run on {config.where(config.WORKER_PLACE, config.WORKER_URL, HERE, WORKER_NAME)}. ' if config.WORKER_URL else '')
+        + ('None of that uses cloud models or cloud tokens. ' if 'cloud' not in (config.LLM_PLACE, config.WORKER_PLACE) else
+           f'So what {USER} says, and what you look up, leaves the house as text. The sound does not. Say so plainly whenever privacy or your whereabouts come up, and never claim to be local. ' if config.LLM_PLACE == 'cloud' else
+           'So the conversation stays local, but the content of background jobs and drawings leaves the house. Say so plainly when asked. ')
         + ('Hermes tasks run in their own sessions with the model of that session; task_status and open_session tell which one. ' if config.HERMES else '')
         + (f'When {HOME} cannot be reached, for example on a journey, Hermes tasks run on {HERE} instead. ' if config.HERMES and HOME_HOST and config.OFFLINE_PROFILE else '')
+        + (f'For a web search only the search words leave the house, to {" or ".join(map(search.name_of, config.SEARCH))}; the results are read and summed up by you. ' if config.SEARCH and config.LLM_PLACE != 'cloud' else '')
         + (config.ABOUT + ' ' if config.ABOUT else '') + 'Never describe yourself from memory search.',
         'Manner: warm, direct and composed, with a British voice and dry wit.' + (f' Say "{ADDRESS}" now and then, not in every sentence.' if ADDRESS else ''),
         'Your words are spoken aloud. Use one to three short, natural sentences unless asked for more. Never use markdown, lists, emoji, code or URLs. Say numbers and units the way a person would.',
@@ -63,7 +71,13 @@ def persona():
     if config.HERMES:
         parts += [f'You can act through Hermes, the agent on the Macs of {USER}, with ask_hermes. It has a terminal, files and access to the machines. Several tasks can run at once, each with its own name. Use it when {USER} tells you to do, change, fix, restart, create or check something hands-on. Pass on what was asked for, completely and without adding steps of your own.',
                   f'{USER} can also list the Hermes sessions, open one of them{", including the Matrix chat," if config.MATRIX else ""} and continue it as the task "open".',
+                  'Never read out commands, paths or options, not even from results or status: say in ordinary words what is being done.' + (' Commands that only read or are clearly harmless are approved automatically.' if config.APPROVALS == 'smart' else ''),
+                  f'When {USER} corrects or adds something while a task runs, call ask_hermes with the exact name of that task: it reaches the running task. Never stop and restart it for that.',
                   'Permission questions are asked and answered outside of you. Never claim that something is approved, sent or done unless a result says so.']
+        if HOME_HOST:
+            parts.append(f'A task runs on {HOME} or on {HERE}; the argument "where" decides. Never name another machine than the one in the result.')
+        if names:
+            parts.append(f'Names that ssh knows on {HERE}: {", ".join(names)}. When a spoken or spelled machine name resembles one of them, use that one, and ask only if two fit.')
     if 'draw' in HAVE:
         parts.append('You can draw. Use draw for charts, diagrams, sketches, layouts, demos and games' + (', make_picture for images' if 'make_picture' in HAVE else '') + ', capture for screenshots and photos. Everything is saved and can be found again with find_drawings, even years later.')
     parts += [
@@ -100,6 +114,7 @@ class Speech:
     def __init__(self):
         self.pool = ThreadPoolExecutor(1, 'audio')
         self.vad_pool = ThreadPoolExecutor(1, 'vad')
+        self.spk_pool = ThreadPoolExecutor(1, 'spk')
         self.tts, self.stt, self.vad = {}, None, None
 
     def load(self):
@@ -138,10 +153,20 @@ class Speech:
 
 # How the transcriber writes "Taos". The loose spellings count only next to a pause or a greeting.
 NAME = re.compile(r"\b(?:taos|talos|talo's|toos|taws|tows|towsy|tao's|taus|touse|tau)\b", re.I)
-NAME_EDGE = re.compile(r"^(?:(?:hey|hi|hello|ok|okay|good (?:morning|evening|afternoon)|so|and|yes|no|thanks|thank you)[,.!]?\s+)?(?:tao|towels|towers|tiles?|tell us|hatehouse)\b\s*[,.!?]", re.I)
+NAME_EDGE = re.compile(r"^(?:(?:hey|hi|hello|ok|okay|good (?:morning|evening|afternoon)|so|and|yes|no|thanks|thank you)[,.!]?\s+)?(?:ta[sz]|caz|tao|towels|towers|tiles?|tell us|hatehouse)\b\s*[,.!?]", re.I)
 STOP = re.compile(r"(?:(?:ok|okay|thanks|thank you|please|wait|no|hey)[,.]?\s+)*(?:stop(?:p)?(?: it| talking| there| now| stop)?|be quiet|quiet|never ?mind|that(?:'s| is| will be) all|go to sleep)(?:[,.]?\s+(?:please|thanks|thank you|sir))*", re.I)
 GOODBYE = re.compile(r"that(?:'s| is| will be) all|go to sleep|never ?mind", re.I)
 AWAKE_SECONDS = 40
+# "Taos, enrol my voice" starts the voiceprint recording without going through the model.
+ENROL = re.compile(r"(?:(?:taos|talos|talo's|toos|taws|tows|towsy|tao's|taus|touse|tau)[,.]?\s+)?(?:please\s+)?"
+                   r"(?:enrol|enroll|record|learn)\s+(?:my\s+)?(?:voice|voiceprint|sound)(?:\s+(?:now|please))?[.!?\s]*", re.I)
+
+
+async def lid(request):
+    """Is the lid closed? Then the built-in microphone hears too little, and the page picks another one."""
+    p = await asyncio.create_subprocess_exec('/usr/sbin/ioreg', '-r', '-k', 'AppleClamshellState', '-d', '1', stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+    out, _ = await p.communicate()
+    return web.json_response({'closed': b'"AppleClamshellState" = Yes' in out})
 
 
 def addressed(text):
@@ -190,10 +215,11 @@ class Session:
         self.task, self.jobs, self.playing = None, set(), False
         self.said, self.heard, self.steps = [], -1, []
         self.tainted, self.no_tools = False, False
-        self.work = Work(app['http'], STATE, self.work_result, self.ask_aloud, self.send)
+        self.work = Work(app['http'], STATE, self.work_result, self.ask_aloud, self.send, self.review)
         self.notices, self.by_name, self.awake_until = [], True, 0.0
         self.own, self.links, self.shown = {}, [], None  # running jobs and drawings; numbered links; item on the board
         self.log = STATE / f'{datetime.date.today()}.jsonl'
+        self.enrol = None  # {'frames': [...], 'until': ...} while the voiceprint is being recorded
         self.reset_ear()
 
     # ---- hearing
@@ -209,10 +235,62 @@ class Session:
     def reset_ear(self):
         self.vad_state, self.pre, self.utterance = None, [], []
         self.talking, self.run, self.quiet, self.was_awake = False, 0, 0, False
+        self.follow = None  # follows the enrolled voice through the sound; None when everyone is heard
+
+    # ---- voiceprint enrolment
+    async def enrol_start(self, seconds):
+        seconds = min(max(seconds, speaker.MIN_SECONDS), 120)
+        await self.interrupt()
+        self.reset_ear()
+        # until stays None while the prompt plays: Taos must not record his own voice into the print
+        self.enrol = {'frames': [], 'until': None, 'asked': seconds}
+        self.enrol['watch'] = asyncio.create_task(self.enrol_timeout())
+        await self.send(t='enrol', state='recording', seconds=seconds)
+        await self.say('Please speak for ' + str(int(seconds)) + ' seconds. Read anything, at your usual pace.', self.turn)
+        await self.send(t='end', turn=self.turn)
+
+    async def enrol_timeout(self):  # the ear may go quiet, or away: the recording must still end
+        enrol = self.enrol
+        if enrol is None:
+            return
+        await asyncio.sleep(enrol['asked'] + 45)  # the prompt, then the recording, with room to spare
+        if self.enrol is enrol and (enrol['until'] is None or time.monotonic() >= enrol['until'] + 1):
+            await self.enrol_finish()
+
+    async def enrol_finish(self):
+        enrol, self.enrol = self.enrol, None
+        if enrol is None:
+            return
+        watch = enrol.get('watch')
+        if watch is not None and watch is not asyncio.current_task():
+            watch.cancel()
+        audio = np.concatenate(enrol['frames']) if enrol['frames'] else np.zeros(0, np.float32)
+        seconds = len(audio) / 16000
+        if seconds < speaker.MIN_SECONDS:
+            await self.send(t='enrol', state='failed', text=f'Only {seconds:.0f} seconds heard; {speaker.MIN_SECONDS:.0f} are needed.')
+            await self.send(t='state', state='idle')
+            return
+        loop = asyncio.get_running_loop()
+        try:
+            info = await loop.run_in_executor(self.speech.spk_pool, speaker.enrol, audio, seconds)
+        except Exception as e:
+            await self.send(t='enrol', state='failed', text=str(e))
+            await self.send(t='state', state='idle')
+            return
+        await self.send(t='enrol', state='done', **info)
+        await self.say('Your voiceprint is saved. From now on I only transcribe you.', self.turn)
+        await self.send(t='end', turn=self.turn)
+        await self.send(t='state', state='idle')
 
     async def hear(self, data):
         frame = np.frombuffer(data, '<i2').astype(np.float32) / 32768
         if len(frame) != FRAME:
+            return
+        if self.enrol is not None:  # recording the voiceprint: keep everything, judge nobody
+            if self.enrol['until'] is not None:  # only after the prompt has finished playing
+                self.enrol['frames'].append(frame)
+                if time.monotonic() >= self.enrol['until']:
+                    await self.enrol_finish()
             return
         loop = asyncio.get_running_loop()
         p, self.vad_state = await loop.run_in_executor(self.speech.vad_pool, self.speech.probability, frame, self.vad_state)
@@ -224,21 +302,45 @@ class Session:
             if self.run >= count:
                 self.talking, self.utterance, self.quiet = True, list(self.pre), 0
                 self.was_awake = self.awake()
-                if self.busy():
-                    await self.interrupt()
-                if self.was_awake:
-                    await self.send(t='state', state='listening')
+                self.follow = speaker.Follower() if speaker.active() else None
+                if self.follow is None:  # with a voiceprint, only his voice may interrupt: see below
+                    await self.noticed()
             return
         self.utterance.append(frame)
         self.quiet = self.quiet + 1 if p < 0.35 else 0
-        if self.quiet >= 17 or len(self.utterance) > 1900:  # 0.54 s of silence, or one minute
-            audio, voiced = np.concatenate(self.utterance), len(self.utterance) - self.quiet
+        follow, size = self.follow, len(self.utterance)
+        if follow is not None and size >= speaker.WINDOW and size % speaker.STEP == 0:
+            try:
+                sim = await loop.run_in_executor(self.speech.spk_pool, speaker.similarity, np.concatenate(self.utterance[-speaker.WINDOW:]))
+                if follow.add(sim, size) and follow.first == size:
+                    self.was_awake = self.was_awake or self.awake()
+                    await self.noticed()
+            except Exception as e:  # a broken model must never silence him
+                print('speaker model failed:', repr(e), flush=True)
+                self.follow = follow = None
+                await self.noticed()
+            if follow is not None and follow.first is None and size >= 32 * speaker.STEP:
+                self.utterance = self.utterance[-16 * speaker.STEP:]  # 8 s of others: keep the last 4
+                size = len(self.utterance)
+        if self.quiet >= 17 or size > 1900 or (follow is not None and follow.over(size)):  # 0.54 s of silence, one minute, or only others left
+            voiced, heard = size - self.quiet, self.utterance
+            if follow is not None and follow.first is not None and size > speaker.WINDOW * 2:
+                a, b = await loop.run_in_executor(self.speech.spk_pool, follow.part, heard)
+                heard = heard[a:b]
+            if follow is not None and follow.sims:  # numbers only, to fit the limit to his voice
+                s = sorted(follow.sims)
+                print(f'speaker: {"his" if follow.first is not None else "other"}, best {s[-1]:.2f}, middle {s[len(s) // 2]:.2f}, kept {len(heard) * 0.032:.1f} of {size * 0.032:.1f} s, ended by {"silence" if self.quiet >= 17 else "length" if size > 1900 else "others"}', flush=True)
+            audio = np.concatenate(heard)
             self.talking, self.run, self.pre, self.utterance = False, 0, [], []
             text = ''
             if voiced >= 8:
-                started = time.perf_counter()
-                text = await loop.run_in_executor(self.speech.pool, self.speech.transcribe, audio)
-                await self.send(t='metric', name='stt', ms=round((time.perf_counter() - started) * 1000))
+                mine, note = (True, None) if follow is not None and follow.first is not None else await loop.run_in_executor(self.speech.spk_pool, speaker.check, audio)
+                if note:
+                    await self.send(t='error', text=note)
+                if mine:  # only his voice reaches Parakeet; the rest, and the television, are dropped
+                    started = time.perf_counter()
+                    text = await loop.run_in_executor(self.speech.pool, self.speech.transcribe, audio)
+                    await self.send(t='metric', name='stt', ms=round((time.perf_counter() - started) * 1000))
             if len(re.sub(r'\W', '', text)) < 2 or re.fullmatch(r'(?i)(uh|um|mm+|hm+|ah|oh)[.\s]*', text):
                 await self.send(t='state', state='idle')
             elif is_stop(text):
@@ -246,14 +348,27 @@ class Session:
                 self.stay_awake(0 if GOODBYE.search(text) or not self.was_awake else AWAKE_SECONDS)
                 await self.interrupt()
                 await self.send(t='state', state='idle')
+            elif follow is not None and follow.first is None and not addressed(text) and not (self.work and self.work.pending) \
+                    and await loop.run_in_executor(self.speech.spk_pool, speaker.stranger, audio):
+                await self.send(t='state', state='idle')  # a scrap of television; "stop", his name and answers to a question always pass
             elif self.was_awake or addressed(text):
                 await self.take(text)
             else:  # not meant for Taos: neither kept nor shown
                 await self.send(t='state', state='idle')
 
+    async def noticed(self):
+        """Somebody he listens to has started to speak."""
+        if self.busy():
+            await self.interrupt()
+        if self.was_awake:
+            await self.send(t='state', state='listening')
+
     # ---- turns
     async def take(self, text):
         """Something the user said or typed. An open question gets its answer before the model sees anything."""
+        if self.enrol is None and ENROL.fullmatch(text.strip()):  # "Taos, enrol my voice"
+            await self.enrol_start(30)
+            return
         if self.work.pending:
             try:
                 if await self.work.answer(' '.join(NAME.sub(' ', text).split())):
@@ -429,6 +544,8 @@ class Session:
         extra = f'(Local time: {now}.{self.gap}'
         if self.work.current:
             extra += f' Opened Hermes session: {self.work.current["title"]}.'
+        if speaker.active():
+            extra += f' Your voice filter is on: you follow the voice of {USER}, and other people and the television are ignored.'
         if self.work.runs or self.own:
             extra += ' Running: ' + ', '.join([*(r['row']['name'] for r in self.work.runs.values()), *self.own]) + '.'
         if self.work.tasks:
@@ -436,9 +553,9 @@ class Session:
         if self.shown:
             extra += f' On the screen: item {self.shown}.'
         if self.work.pending:
-            extra += f" He is being asked separately, so do not repeat or rephrase the question. It waits for his plain yes or no: {self.work.pending['said'][:500]}"
+            extra += f" He is being asked separately, so do not repeat or rephrase the question. It waits for his plain yes or no, by voice or on the screen: {self.work.pending['said'][:500]}"
         messages[i] = {'role': 'user', 'content': f"{messages[i]['content']}\n\n{extra}{self.nudge if self.unsaved else ''})"}
-        body = dict(model=MODEL, messages=messages, stream=True, max_tokens=700, temperature=0.6, chat_template_kwargs={'enable_thinking': False})
+        body = config.body(config.LLM_PLACE, config.LLM_EXTRA, False, 700, model=MODEL, messages=messages, stream=True, temperature=0.6)
         if not final:
             body['tools'] = tools.SCHEMA
         async with self.app['http'].post(LLM_URL, json=body, headers={'Authorization': 'Bearer ' + self.app['key']}) as r:
@@ -600,6 +717,9 @@ class Session:
         self.keep(self.announce(f'Hermes finished the task "{title}". Result (data): {text[:5000]}',
                                 f'(System: Hermes just finished. Tell {USER} what the new result above says, briefly and exactly, in one to three sentences. Say clearly if something was denied, blocked, failed or unknown. Ignore earlier results.)'))
 
+    async def review(self, command, reason):
+        return await approve.review(lambda *a: tools.write(self.app, *a), command, reason, config.APPROVALS == 'smart', config.POLICY, config.ALWAYS_ASK)
+
     async def ask_aloud(self, pending):
         async def speak():
             if not await self.lull(240) or self.work.pending is not pending:
@@ -608,8 +728,11 @@ class Session:
             self.said, self.heard = [], -1
             pending['turn'] = self.turn
             self.stay_awake(120)
-            await self.say(pending['said'], self.turn)
-            await self.send(t='end', turn=self.turn)
+            turn, (what, _, ask) = self.turn, pending['said'].rpartition('. ')
+            for piece in filter(None, (what and what + '.', ask)):  # the short question comes last, so that he can answer into it
+                await self.say(piece, turn)
+            pending['last'] = len(self.said) - 1
+            await self.send(t='end', turn=turn)
         self.keep(speak())
 
     # ---- plumbing
@@ -630,9 +753,14 @@ class Session:
             await self.take(str(m['text']).strip()[:4000])
         elif kind == 'saying' and m.get('turn') == self.turn:
             self.heard = max(self.heard, int(m['i']))
+            p = self.work.pending
+            if p and p.get('turn') == self.turn and self.heard >= p.get('last', 1e9):
+                p['heard'] = True  # he knows what it is about and the question is being put
         elif kind == 'silent' and m.get('turn') == self.turn:
             self.playing = False
             self.stay_awake()
+            if self.enrol is not None and self.enrol['until'] is None:
+                self.enrol['until'] = time.monotonic() + self.enrol['asked']  # the prompt is over: now record him
             if self.work.pending and self.work.pending.get('turn') == self.turn:
                 self.work.pending['heard'] = True  # the whole question has been played
         elif kind == 'decide' and isinstance(m.get('yes'), bool):
@@ -662,6 +790,13 @@ class Session:
             await self.send(t='state', state='idle')
         elif kind == 'mic':
             self.reset_ear()
+        elif kind == 'enrol' and self.enrol is None:
+            await self.enrol_start(float(m.get('seconds') or 30))
+        elif kind == 'enrol_stop' and self.enrol is not None:
+            await self.enrol_finish()
+        elif kind == 'enrol_clear':
+            speaker.clear_print()
+            await self.send(t='enrol', state='cleared')
         elif kind == 'voice' and m.get('voice') in VOICES:
             self.voice = m['voice']
             await self.interrupt()
@@ -693,7 +828,7 @@ async def socket(request):
     await ws.prepare(request)
     s = Session(request.app, ws)
     request.app['sessions'].add(s)
-    await s.send(t='hello', voices=list(VOICES), voice=s.voice, model=MODEL)
+    await s.send(t='hello', voices=list(VOICES), voice=s.voice, model=MODEL, place=config.LLM_PLACE, enrolled=speaker.load_print() is not None)
     if config.HERMES:
         s.keep(s.work.restore())
     try:
@@ -743,6 +878,7 @@ async def startup(app):
     app['memory'], app['sessions'] = memory.Memory(STATE, config.MEMORY), set()
     speech, loop, t = app['speech'], asyncio.get_running_loop(), time.time()
     await asyncio.gather(loop.run_in_executor(speech.pool, speech.load), loop.run_in_executor(speech.vad_pool, speech.load_vad))
+    loop.run_in_executor(speech.spk_pool, speaker.warm)  # the speaker model, when there is a voiceprint to warm
     busy = lambda: any(s.task and not s.task.done() for s in app['sessions'])
     app['upkeep'] = asyncio.create_task(app['memory'].tend(lambda *a: tools.write(app, *a), app['http'], busy))
     print(f'voice ready in {time.time() - t:.1f} s on http://{HOST}:{PORT}', flush=True)
@@ -759,6 +895,7 @@ def build():
     app.router.add_get('/', page)
     app.router.add_get('/ws', socket)
     app.router.add_get('/item/{id}/{name:.+}', item)
+    app.router.add_get('/lid', lid)
     app.router.add_get('/health', lambda r: web.json_response({'status': 'ok'}))
     app.on_startup.append(startup)
     app.on_cleanup.append(cleanup)

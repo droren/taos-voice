@@ -16,6 +16,7 @@ The source code in this repository is under the MIT licence (`LICENSE`). It uses
 |---|---|---|
 | [NVIDIA Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) ([MLX](https://huggingface.co/mlx-community/parakeet-tdt-0.6b-v3)) | Hearing | CC-BY-4.0 |
 | [Silero VAD](https://github.com/snakers4/silero-vad) ([MLX](https://huggingface.co/mlx-community/silero-vad)) | Knowing when someone speaks | MIT |
+| [WeSpeaker ResNet34-LM](https://huggingface.co/hbredin/wespeaker-voxceleb-resnet34-LM) | Knowing whose voice is his (ONNX, onnxruntime) | Apache-2.0 |
 | [Kokoro 82M](https://huggingface.co/hexgrad/Kokoro-82M) ([MLX](https://huggingface.co/mlx-community/Kokoro-82M-bf16)) | Voice (default) | Apache-2.0 |
 | [ZONOS3 Mini](https://huggingface.co/Zyphra/ZONOS3-Mini) ([MLX](https://huggingface.co/mlx-community/ZONOS3-Mini)) | Voice (optional) | Apache-2.0 |
 | [Qwen4 35B A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) ([MLX](https://huggingface.co/mlx-community/Qwen4-35B-A3B-oQ4e-mtp)) | Thinking. Any model behind an OpenAI-compatible server works | Apache-2.0 |
