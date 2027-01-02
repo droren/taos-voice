@@ -45,8 +45,11 @@ Everything is saved in `~/Pictures/Taos`, opens with a double-click and can be f
 | Charts, diagrams, sketches, web layouts, visualisations, demos, small games | "Draw ...", "Make a small game where ..." | Google Chrome |
 | Change it | "Make the bars blue". The old version is kept | Google Chrome |
 | Photo-like pictures | "Make a picture of ..." | An image script |
-| Screenshot | "Take a screenshot". He also describes what he sees | Screen Recording permission |
-| Picture of a web page | "Capture example.com" | Google Chrome |
+| Screenshot of a program | "Take a screenshot of OpenSCAD", also behind other windows or on another screen. "Chrome, the members page" picks the window by its title. He also describes what he sees | Screen Recording permission |
+| Screenshot of a whole screen | "Take a screenshot", "take screen 2" | The same |
+| Cut out a part | "Keep only the yellow card" | A model that can see |
+| Cover private things | "Cover everything private", "cover the name and the number". Solid boxes, never blur, checked afterwards. Look at the result yourself before you publish it | The same |
+| Picture of a web page | "Capture example.com". For a page you are logged in to, ask for the browser window instead | Google Chrome |
 | Camera photo | "Take a photo" | A camera helper, not included |
 | Find old work | "Find the drawing of ..." | |
 

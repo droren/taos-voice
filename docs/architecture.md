@@ -43,6 +43,7 @@ First sound came 0.6 to 2.0 seconds after a typed question on a Mac with M5 Pro 
 | `hermes_link.py` | Connection to Hermes on this Mac and, through SSH, on another |
 | `approve.py` | Which commands need no question, and how the others are explained |
 | `studio.py` | Drawings, pictures, screenshots |
+| `screen.py` | Finds the window that is meant; reads, crops and covers parts of a picture |
 | `results.py` | Complete texts from background jobs |
 | `gallery.py` | Storage, search, archive. Also a command for other programs |
 | `config.py` | All settings |

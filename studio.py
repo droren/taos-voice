@@ -13,7 +13,10 @@ import tempfile
 import uuid
 from pathlib import Path
 
+from PIL import Image
+
 import gallery
+import screen
 from config import EYES, HERE, IMAGE, USER
 
 LIB = Path(__file__).resolve().parent / 'ui/lib'
@@ -153,10 +156,10 @@ async def thumbnail(image, target):
     await run(['/usr/bin/sips', '-s', 'format', 'jpeg', '-Z', '900', image, '--out', target], 30)
 
 
-def screen_allowed():
+def screen_allowed(ask=True):
     cg = ctypes.CDLL('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics')
     cg.CGPreflightScreenCaptureAccess.restype = cg.CGRequestScreenCaptureAccess.restype = ctypes.c_bool
-    return cg.CGPreflightScreenCaptureAccess() or cg.CGRequestScreenCaptureAccess()
+    return cg.CGPreflightScreenCaptureAccess() or ask and cg.CGRequestScreenCaptureAccess()
 
 
 def cameras():
@@ -167,26 +170,38 @@ def cameras():
 
 
 async def capture(what, title):
-    """`what`: "screen", "camera", part of a camera name, or a web address."""
-    want = what.strip()
+    """`what`: "screen", "screen 2", "front window", the name of a program, a web address, "camera", or part of a camera name."""
+    want, shot, about = what.strip(), None, ''
+    number = re.fullmatch(r'(?:the )?(?:whole |entire |main )?(?:screen|display)(?: (\d))?', want, re.I)
+    camera = None if number or '://' in want else next((c for c in cameras() if want.lower() == 'camera' or len(want) > 2 and want.lower() in c.lower()), None)
     if re.match(r'https?://', want, re.I):
         kind, name = 'web page', 'image.png'
-    elif want.lower() == 'screen':
+    elif camera:
+        kind, name, about = 'photo', 'image.jpg', camera
+    elif want.lower() in ('camera', 'webcam'):
+        raise StudioError('no camera is connected')
+    else:
         kind, name = 'screenshot', 'image.png'
         if not screen_allowed():
             raise StudioError(f'macOS has not allowed Taos to record the screen. {USER} can allow it in System Settings, Privacy and Security, Screen Recording, and then restart the app')
-    else:
-        kind, name, found = 'photo', 'image.jpg', cameras()
-        camera = next((c for c in found if want.lower() in c.lower()), found[0] if want.lower() == 'camera' and found else None)
-        if not camera:
-            raise StudioError('no such camera; connected: ' + (', '.join(found) or 'none'))
-    meta = gallery.new(kind, title, want if kind == 'web page' else camera if kind == 'photo' else f'The screen of {HERE}', file=name, made_on=HERE)
+        if number:
+            n, most = int(number[1] or 1), screen.displays()
+            if not 1 <= n <= most:
+                raise StudioError(f'there are {most} screens')
+            shot, about = [f'-D{n}'], f'Screen {n} of {most} on {HERE}'
+        else:
+            rows = await asyncio.to_thread(screen.windows)
+            window = screen.pick(rows, want)
+            if not window:  # names of programs only: a title can be private
+                raise StudioError(f'no window fits "{want[:60]}". Open programs: ' + ', '.join(dict.fromkeys(w['app'] for w in rows))[:400])
+            shot, about = ['-o', f'-l{window["id"]}'], f'The window of {window["app"]} on {HERE}: {window["title"] or "without a title"}'
+    meta = gallery.new(kind, title, about or want, file=name, made_on=HERE)
     folder = gallery.folder(meta['id'])
     try:
         if kind == 'web page':
             await photograph(want, folder / name, offline=False, size='1440,1000', wait=8000)
         elif kind == 'screenshot':
-            await run(['/usr/sbin/screencapture', '-x', '-m', folder / name], 15)
+            await run(['/usr/sbin/screencapture', '-x', *shot, folder / name], 15)
         else:
             i = uuid.uuid4().hex
             tmp = EYES / 'req' / (i + '.tmp')
@@ -207,6 +222,115 @@ async def capture(what, title):
         raise
     gallery.save(meta)
     return meta
+
+
+PLACE = 'Answer only with one box per place as [left, top, right, bottom], each number from 0 to 1000 relative to the picture, or with the word none.'
+
+
+async def edit(item, action, what, look):
+    """A new picture from a saved one: cut out a part, or cover things. The old one is kept. `look(image, question)` asks a model that sees."""
+    if Path(item['file']).suffix.lower() not in ('.png', '.jpg', '.jpeg'):
+        raise StudioError('only screenshots, photos and pictures can be cropped or covered')
+    with Image.open(gallery.path_of(item['id'], item['file'])) as f:
+        im = f.convert('RGB')
+    missing, private = [], []
+    if action == 'crop':
+        boxes = screen.boxes_from(await look(screen.data_url(im), f'Find this part of the picture: {what}. {PLACE}'), im.size)
+        if not boxes:
+            raise StudioError(f'"{what[:60]}" was not found in the picture')
+        out = im.crop(screen.grow((min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes)), im.size, 12))
+    else:
+        things, out = [t.strip(' "\'') for t in re.split(r'[,;\n]', what) if t.strip(' "\'')], im
+        before = await asyncio.to_thread(screen.read, im)
+        if any(re.fullmatch(r'(?:all|everything|anything)(?: that is| of the)? ?private.*', t, re.I) for t in things):
+            private = await private_things(before, im, look)
+            things = [t for t in things if 'private' not in t.lower()] + private
+            if not things:
+                raise StudioError('nothing private was found, but look yourself before it is published')
+        for thing in things:
+            new = await hide(out, thing, look)
+            if new is None and not screen.lines_with(before, thing):  # otherwise it was covered together with the one before
+                new = await hide(out, thing, look, closely=True)
+                if new is None and thing in private and await still_there(out, thing, look):
+                    raise StudioError(f'"{thing[:60]}" can be read but not covered. Do not publish this picture; make the window larger and take a new one')
+            if new is None and not screen.lines_with(before, thing):
+                missing.append(thing)
+            out = new or out
+        if len(missing) == len(things):
+            raise StudioError('not found in the picture, so nothing was covered: ' + ', '.join(missing)[:200])
+    meta = gallery.new(item['kind'], item['title'], item['description'], file='image.png', made_on=HERE, previous=item['id'])
+    folder = gallery.folder(meta['id'])
+    try:
+        await asyncio.to_thread(out.save, folder / 'image.png')
+        await thumbnail(folder / 'image.png', folder / 'preview.jpg')
+    except BaseException:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
+    gallery.save(meta)
+    return meta, missing
+
+
+PRIVATE = ('names of people, user names, member, customer, order and phone numbers, e-mail and postal addresses, dates of birth, names of companies that are customers, '
+           'web addresses that are not public knowledge, names and addresses of computers, and file paths with such names')
+
+
+async def private_things(found, im, look):
+    """What has to be covered when he says "everything private". Small parts are looked at one by one, because names on objects are easily missed."""
+    lines = list(dict.fromkeys(t[0].strip() for t, _ in found if t and len(t[0].strip()) > 2))
+    ask = (f'Which texts in this picture are private? Private are {PRIVATE}. Not private: names of programs, menus, settings, buttons, headings, field labels, measurements, logos, and words that are the same for everybody, such as the heading on a card or the name of a club. '
+           'Answer with one private text per line, copied exactly as it is written, and nothing else. Answer none if there are none.')
+    async def answer(image, question):
+        for _ in range(5):  # now and then the model chats about something else instead
+            text = await look(image, question)
+            if not any(len(line.split()) > 9 or line.rstrip().endswith('?') for line in text.splitlines()):
+                return text
+        raise StudioError('the picture could not be checked for private things. Name what is to be covered instead')
+    answers = [await answer(screen.data_url(im), ask + ' These texts were read by a machine and may help:\n' + '\n'.join(lines)[:5000])]
+    for part, _ in screen.parts(im):
+        answers.append(await answer(screen.data_url(part), ask))
+    out = []
+    for line in '\n'.join(answers).splitlines():
+        line = line.strip(' -*"`\'')
+        if 2 < len(line) < 120 and line.lower() not in ('none', 'none.') and line.lower() not in map(str.lower, out):
+            out.append(line)
+    return out[:60]
+
+
+async def hide(im, thing, look, closely=False):
+    """Covers every place, then checks; None when there is no such thing. Reading finds small text exactly but misses raised letters; looking is the other way round."""
+    found = False
+    for _ in range(4):
+        boxes = screen.lines_with(await asyncio.to_thread(screen.read, im), thing)
+        where = f'Find every place in the picture that shows this: {thing}. Areas that are covered with a dark box do not count. {PLACE}'
+        seen = screen.boxes_from(await look(screen.data_url(im), where), im.size)
+        if closely:
+            for part, (x, y, right, bottom) in screen.parts(im):
+                seen += [(x + a, y + b, x + c, y + d) for a, b, c, d in screen.boxes_from(await look(screen.data_url(part), where), (right - x, bottom - y))]
+        for b in seen:  # the model also points at places where there is nothing, so each one is looked at closely
+            if (b[2] - b[0]) * (b[3] - b[1]) < 0.6 * im.width * im.height and not covered(im, b):
+                near = im.crop(screen.grow(b, im.size, 10))
+                near = near.resize((near.width * 2, near.height * 2)) if near.width < 800 else near
+                answer = await look(screen.data_url(near), f'Does this picture show or contain, at least in part: {thing}? Text counts only if those very letters or digits can be read. Answer yes or no.')
+                if answer.lower().lstrip('*" ').startswith('yes'):
+                    boxes.append(b)
+        boxes = [b for b in boxes if not covered(im, b)]
+        if not boxes:
+            return im if found else None
+        im, found = await asyncio.to_thread(screen.cover, im, boxes), True
+    raise StudioError(f'"{thing[:60]}" could not be covered reliably. Do not publish this picture')
+
+
+async def still_there(im, thing, look):
+    for part, _ in screen.parts(im):
+        answer = await look(screen.data_url(part), f'Can this be read anywhere in the picture: {thing}? Those very letters, not something similar. Answer yes or no.')
+        if answer.lower().lstrip('*" ').startswith('yes'):
+            return True
+    return False
+
+
+def covered(im, box):
+    a, b, c, d = screen.grow(box, im.size, 0)
+    return c <= a or d <= b or all(high - low < 12 for low, high in im.crop((a, b, c, d)).getextrema())
 
 
 def data_url(item):
