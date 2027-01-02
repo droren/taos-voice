@@ -177,3 +177,20 @@ def test_an_answer_that_was_cut_off_is_no_check(reason, whole):
             asyncio.run(tools.look(app, 'data:', 'q', 1500, whole=True))
     else:
         assert asyncio.run(tools.look(app, 'data:', 'q', whole=whole)) == 'Anna'
+
+
+def test_a_long_list_is_covered_completely_or_refused(monkeypatch):
+    got, old = [], picture()
+
+    async def edit(item, action, what, look):
+        got.append(what)
+        raise studio.StudioError('stop here')
+    monkeypatch.setattr(studio, 'edit', edit)
+    jobs = []
+    s = type('S', (), {'shown': old['id'], 'app': {}, 'start_drawing': lambda self, title, make: jobs.append(make)})()
+    names = ', '.join(f'customer number {i:04}' for i in range(35))
+    asyncio.run(tools.edit_capture(s, 'cover', names))
+    with pytest.raises(studio.StudioError):
+        asyncio.run(jobs[0]())
+    assert got == [names] and len(names) > 500
+    assert 'nothing was covered' in asyncio.run(tools.edit_capture(s, 'cover', names * 4))[0] and len(jobs) == 1

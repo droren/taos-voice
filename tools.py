@@ -278,19 +278,21 @@ async def edit_capture(s, action, what):
     action = action.strip().lower()
     if action not in ('crop', 'cover'):
         return 'Error: action must be crop or cover.', None
+    if len(what) > 2000:
+        return 'Error: too much at once, nothing was covered. Name fewer things, or say "everything private".', None
     if not s.shown:
         return 'Error: nothing is on the screen. Take a screenshot, or show a saved one first.', None
     old = gallery.get(s.shown)
     see, about = (lambda image, question: look(s.app, image, question, 1500, whole=True)), old.get('about') or old['title']
     if action == 'crop':
-        item, _ = await studio.edit(old, action, what[:500], see)
+        item, _ = await studio.edit(old, action, what, see)
         text = await describe(s, item, about)
         s.remember(item)
         await s.board(item)
         return 'Cut out, saved and on the screen. ' + text, None
 
     async def make():
-        item, missing = await studio.edit(old, action, what[:500], see)
+        item, missing = await studio.edit(old, action, what, see)
         text = await describe(s, item, about)
         return {**item, 'note': 'Covered and checked by a machine, which can miss things: ask him to look at it before it is published. ' + (f'NOT found, so tell him: {", ".join(missing)}. ' if missing else '') + text}
     s.start_drawing(f'Cover {old["title"]}'[:60], make)
