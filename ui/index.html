@@ -28,6 +28,7 @@ body.board #board{display:flex}body.full #board{inset:0;border:0;border-radius:0
 #board header{display:flex;gap:8px;align-items:center;padding:7px 8px 7px 16px;border-bottom:1px solid var(--line)}
 #board h1{flex:1;margin:0;font-size:14px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#board h1 small{color:var(--dim);font-size:12px;margin-left:10px;font-weight:400}
 #board header button,#board header input{height:30px;padding:0 13px;font-size:12.5px;flex:none}#board header input{width:180px}
+#mic.off{color:#ffb4a8;border-color:#ff7a66}
 #view{flex:1;min-height:0;position:relative;overflow:auto}#view iframe{border:0;width:100%;height:100%;display:block;background:#07121d}#view>img{width:100%;height:100%;object-fit:contain;display:block}
 #grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:14px;padding:16px}
 #grid button{height:auto;padding:0;border-radius:4px;overflow:hidden;text-align:left;white-space:normal;background:rgba(8,26,42,.7)}#grid img{width:100%;aspect-ratio:16/11;object-fit:cover;display:block;background:#02060c}#grid span{display:block;padding:8px 10px 0;font-size:13px}#grid small{display:block;padding:0 10px 9px;color:var(--dim);font-size:11.5px}
@@ -50,7 +51,7 @@ input::placeholder{color:var(--dim)}button{cursor:pointer;white-space:nowrap}but
 <div id="cards" aria-live="polite"><section id="tasks" class="card" hidden></section></div>
 <section id="board" aria-label="Board"><header><h1 id="btitle"></h1><input id="find" type="search" placeholder="Search" aria-label="Search the gallery" hidden><button type="button" id="older" hidden>Previous version</button><button type="button" id="all">Gallery</button><button type="button" id="full">Full screen</button><button type="button" id="shut" aria-label="Close the board">Close</button></header><div id="view"></div></section>
 <div id="cap"><div id="you"></div><div id="say"></div></div>
-<form id="bar"><button type="button" id="mic" aria-pressed="false">Mic off</button><button type="button" id="gal">Gallery</button><button type="button" id="name" aria-pressed="true" title="On: say Taos to start. Off: he answers everything he hears.">By name</button><input id="text" placeholder="Or type to Taos" aria-label="Message" autocomplete="off"><select id="voice" aria-label="Voice"></select></form>
+<form id="bar"><button type="button" id="mic" aria-pressed="false">Mic off</button><button type="button" id="gal">Gallery</button><button type="button" id="name" aria-pressed="true" title="On: say Taos to start. Off: he answers everything he hears.">By name</button><button type="button" id="enrol" title="Record about 30 seconds of your voice, so that only you are heard.">Enrol voice</button><input id="text" placeholder="Or type to Taos" aria-label="Message" autocomplete="off"><select id="voice" aria-label="Voice"></select></form>
 <div id="start"><button id="go">Wake Taos</button></div>
 <script>
 'use strict';
@@ -65,9 +66,9 @@ function connect(){
   ws.onmessage=e=>typeof e.data==='string'?event(JSON.parse(e.data)):audio(e.data);
 }
 const send=o=>ws&&ws.readyState===1&&ws.send(JSON.stringify(o));
-function setState(s){state=s;$('state').textContent={idle:micOn?(byName?'Say “Taos”':'Listening for you'):'Standing by',listening:'Hearing you',thinking:'Thinking',working:'Looking it up',speaking:'Speaking',offline:'Offline'}[s]||s}
+function setState(s){state=s;$('state').textContent={idle:micOn?(byName?'Say “Taos”':'Listening for you'):'Microphone off',listening:'Hearing you',thinking:'Thinking',working:'Looking it up',speaking:'Speaking',offline:'Offline'}[s]||s}
 function event(m){
-  if(m.t==='hello'){$('model').textContent=m.model+' · local';board(null);$('voice').replaceChildren(...m.voices.map(v=>new Option(v[0].toUpperCase()+v.slice(1),v)));
+  if(m.t==='hello'){$('model').textContent=m.model+' · '+({here:'local',network:'home network',cloud:'CLOUD'}[m.place]);$('model').style.color=m.place==='cloud'?'#ffb040':'';board(null);$('voice').replaceChildren(...m.voices.map(v=>new Option(v[0].toUpperCase()+v.slice(1),v)));enrolled=!!m.enrolled;$('enrol').textContent=enrolled?'Re-enrol':'Enrol voice'
     const v=localStorage.voice;if(v&&m.voices.includes(v)&&v!==m.voice){$('voice').value=v;pending=v}else $('voice').value=m.voice}
   else if(m.t==='state'){if(!(sources.size&&(m.state==='thinking'||m.state==='working')))setState(m.state)}
   else if(m.t==='stop'){turn=m.turn;silence()}
@@ -86,7 +87,9 @@ function event(m){
   else if(m.t==='close_board')board(null);
   else if(m.t==='ask')ask(m);
   else if(m.t==='asked'){const c=document.querySelector(`[data-key="${m.key}"]`);if(c){c.querySelector('.go')?.remove();c.querySelector('h2').textContent={yes:'Approved once',no:'Denied',answered:'Answered',ended:'Closed'}[m.state]||'Closed';c.dataset.key='';setTimeout(()=>c.remove(),20000)}}
+  else if(m.t==='rewire'){rewired=0;rewireSoon('asked')}
   else if(m.t==='error')card('Error',[['',m.text]]);
+  else if(m.t==='enrol'){const b=$('enrol');if(m.state==='recording'){b.textContent='Recording…';card('Voice print',[['','Speak for '+m.seconds+' seconds, at your usual pace.']])}else{b.textContent=enrolled?'Re-enrol':'Enrol voice';if(m.state==='done'){enrolled=true;card('Voice print',[['','Saved. From now on only your voice is heard.']])}else if(m.state==='failed')card('Voice print',[['',m.text]]);else if(m.state==='cleared'){enrolled=false;card('Voice print',[['','Voice print removed. Everyone is heard again.']])}}}
 }
 const metrics={};
 let tasks=[],own=[],taskAt=0,shownItem=null;
@@ -97,15 +100,17 @@ function list(){const t=$('tasks'),n=tasks.length+own.length;t.hidden=!n;t.repla
   for(const r of own){const d=el('div',null,'t');d.append(el('span',`${r.name} · ${mins((Date.now()/1000-r.at)/60)}`));t.append(d)}}
 setInterval(()=>{if(tasks.length+own.length)list()},15000);
 function link(url,text){const a=el('a',text);a.tabIndex=0;a.title=url;a.onclick=()=>send({t:'open',url});a.onkeydown=e=>{if(e.key==='Enter')a.click()};return a}
+// Keys belong to the page on the board (games!), unless he is typing.
+function play(){const v=document.querySelector('#view iframe');if(v&&!['INPUT','SELECT','TEXTAREA'].includes(document.activeElement?.tagName)){v.focus();v.contentWindow?.focus()}return v}
 function board(i){shownItem=i;document.body.classList.toggle('board',!!i);if(!i)document.body.classList.remove('full');$('view').replaceChildren();$('find').hidden=true;if(!i)return;
   $('btitle').replaceChildren(i.title,el('small',`${i.kind} · ${i.created.slice(0,16).replace('T',' ')}${i.archived?' · from the archive':''}`));$('btitle').title=i.path;$('older').hidden=!i.previous;
-  const src=`/item/${i.id}/${i.file}`;let v;if(i.file==='index.html'){v=el('iframe');v.setAttribute('sandbox','allow-scripts allow-pointer-lock');v.title=i.title}else{v=el('img');v.alt=i.description}v.src=src;$('view').append(v)}
+  const src=`/item/${i.id}/${i.file}`;let v;if(i.file==='index.html'){v=el('iframe');v.setAttribute('sandbox','allow-scripts allow-pointer-lock');v.title=i.title;v.onload=play}else{v=el('img');v.alt=i.description}v.src=src;$('view').append(v)}
 function grid(items){shownItem=null;document.body.classList.add('board');$('older').hidden=true;$('find').hidden=false;$('btitle').replaceChildren('Gallery',el('small',`${items.length} saved`));const g=el('div');g.id='grid';
   for(const i of items){const b=el('button'),p=el('img');b.type='button';p.loading='lazy';p.alt='';p.src=`/item/${i.id}/${i.preview}`;b.append(p,el('span',i.title),el('small',`${i.kind} · ${i.created.slice(0,10)}${i.archived?' · archived':''}`));b.onclick=()=>send({t:'show',id:i.id});g.append(b)}
   if(!items.length)g.append(el('p','Nothing here yet. Ask Taos to draw something.'));$('view').replaceChildren(g)}
 function ask(m){const c=document.createElement('section');c.className='card ask';c.dataset.key=m.key;const h=document.createElement('h2');h.className='mono';h.textContent=m.kind==='approval'?'Permission needed':m.kind==='send'?'Send this?':'Question';if(m.task)h.textContent+=' · '+m.task;c.append(h);
-  const p=document.createElement('p');p.textContent=m.kind==='clarify'?m.text:m.kind==='approval'?'Hermes wants to run:':'';c.append(p);if(m.detail){const k=document.createElement('code');k.textContent=m.detail;c.append(k)}
-  if(m.kind!=='clarify'){const g=document.createElement('div');g.className='go';for(const[t,y]of[['Yes, once',true],['No',false]]){const b=document.createElement('button');b.textContent=t;b.onclick=()=>send({t:'decide',key:m.key,yes:y});g.append(b)}c.append(g)}
+  const p=document.createElement('p');p.textContent=m.kind==='send'?'':m.text;c.append(p);if(m.detail){const k=document.createElement('code');k.textContent=m.detail;c.append(k)}
+  if(m.kind!=='clarify'){const g=document.createElement('div');g.className='go';for(const[t,y]of[['Yes, once',true],['No',false]]){const b=document.createElement('button');b.textContent=t;b.onclick=()=>send({t:'decide',key:m.key,yes:y});g.append(b)}const s=el('small','Or say “yes” or “no”.');g.append(s);c.append(g)}
   $('cards').prepend(c)}
 function card(title,rows,text){
   const c=document.createElement('section');c.className='card';const h=document.createElement('h2');h.className='mono';h.textContent=title;c.append(h);
@@ -142,13 +147,48 @@ function quiet(){if(ended===turn){send({t:'silent',turn});lines=[];setState('idl
 const worklet=`class M extends AudioWorkletProcessor{constructor(){super();this.r=sampleRate/16000;this.p=0;this.a=0;this.n=0;this.b=new Int16Array(512);this.k=0}
 process(i){const x=i[0][0];if(!x)return true;for(let j=0;j<x.length;j++){this.a+=x[j];this.n++;this.p++;if(this.p>=this.r){this.p-=this.r;const v=Math.max(-1,Math.min(1,this.a/this.n));this.a=0;this.n=0;this.b[this.k++]=v*32767;if(this.k===512){this.port.postMessage(this.b.slice().buffer);this.k=0}}}return true}}registerProcessor('m',M)`;
 async function mic(on){
-  if(on&&!micNode){
-    stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
+  if(on&&!micNode&&!searching){
+    stream=await navigator.mediaDevices.getUserMedia({audio:sound(micId,true)});silentFrames=0;proven=false;
     await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([worklet],{type:'text/javascript'})));
     const src=ctx.createMediaStreamSource(stream);micNode=new AudioWorkletNode(ctx,'m');micAna=ctx.createAnalyser();micAna.fftSize=1024;src.connect(micNode);src.connect(micAna);
-    micNode.port.onmessage=e=>{if(micOn&&ws.readyState===1&&ws.bufferedAmount<65536)ws.send(e.data)};
+    micNode.port.onmessage=e=>{dead(e.data);if(micOn&&ws.readyState===1&&ws.bufferedAmount<65536)ws.send(e.data)};
   }
-  micOn=on;send({t:'mic'});$('mic').setAttribute('aria-pressed',on);$('mic').textContent=on?'Mic on':'Mic off';if(state==='idle')setState('idle');
+  micOn=on;send({t:'mic'});$('mic').setAttribute('aria-pressed',on);$('mic').textContent=on?'Mic on':'Mic off';$('mic').classList.toggle('off',!on);if(state==='idle')setState('idle');
+}
+// With the lid closed the built-in microphone stays the default but hears too little, and macOS reports nothing. A microphone can also
+// deliver only zeros. In both cases every other one is measured for a moment, and the one that hears most is used.
+const sound=(id,on)=>({...(id?{deviceId:{exact:id}}:{}),echoCancellation:on,noiseSuppression:on,autoGainControl:on}),nap=ms=>new Promise(r=>setTimeout(r,ms));
+let micId=null,silentFrames=0,proven=false,searching=false,searchedAt=0,told='';
+const builtIn=()=>/macbook|built-in/i.test(stream?.getAudioTracks()[0]?.label||'');
+async function covered(){return builtIn()&&!!(await fetch('/lid').then(r=>r.json()).catch(()=>({}))).closed}
+async function checkLid(){if(micOn&&micNode&&!searching&&!rewiring&&!sources.size&&Date.now()-searchedAt>30000&&await covered()&&micNode&&!searching&&!rewiring&&!sources.size)findMic(true)}
+setInterval(checkLid,5000);
+function dead(buf){
+  if(proven||!micOn)return;
+  if(new Int16Array(buf).some(v=>v)){silentFrames=0;return}
+  if(++silentFrames>=125&&!sources.size&&!rewiring&&!searching&&Date.now()-searchedAt>30000)findMic();
+}
+async function level(id){
+  const s=await navigator.mediaDevices.getUserMedia({audio:sound(id,false)}),a=ctx.createAnalyser(),n=ctx.createMediaStreamSource(s),f=new Float32Array(a.fftSize=2048);let top=0;
+  try{n.connect(a);await nap(400);for(let i=0;i<16;i++){await nap(40);a.getFloatTimeDomainData(f);for(const v of f)top=Math.max(top,Math.abs(v))}}finally{n.disconnect();for(const t of s.getTracks())t.stop()}
+  return top;
+}
+async function findMic(lid=false){
+  searching=true;searchedAt=Date.now();let best=null,real=false;const label=stream?.getAudioTracks()[0]?.label||'The microphone';
+  try{
+    micNode.port.onmessage=null;micNode.disconnect();micNode=micAna=null;for(const t of stream.getTracks())t.stop();stream=null;
+    real=!lid&&await level(micId)>0;  // noise suppression can also give zeros in a quiet room; the raw sound tells them apart
+    if(!real)for(const d of await navigator.mediaDevices.enumerateDevices()){
+      if(d.kind!=='audioinput'||!d.deviceId||d.deviceId==='default'||d.label===label||/iphone|ipad/i.test(d.label))continue;  // never wake a phone
+      const l=await level(d.deviceId).catch(()=>0);if(l>.0005&&(!best||l>best.l))best={l,id:d.deviceId,label:d.label};
+    }
+    if(best)micId=best.id;else if(!real)searchedAt+=27e4;  // measuring interrupts the listening, so not too often
+  }catch(e){console.warn('microphone search',e)}
+  searching=false;
+  try{await mic(micOn)}catch(e){micId=null;card('Microphone',[['','Could not open the microphone: '+e.message]])}
+  proven=real;if(best)send({t:'rewired',why:lid?'lid closed':'silent mic'});
+  const text=real?'':best?`${lid?'The lid is closed':label+' is silent'}, so I listen through “${best.label}”.`:lid?'The lid is closed and no other microphone hears anything. I may not hear you.':`${label} is silent and no other microphone hears anything.`;
+  if(text&&text!==told){told=text;card('Microphone',[['',text]])}
 }
 function open(){ctx=new AudioContext({latencyHint:'interactive'});out=ctx.createGain();ana=ctx.createAnalyser();ana.fftSize=1024;ana.smoothingTimeConstant=.55;out.connect(ana);ana.connect(ctx.destination)}
 async function wake(){
@@ -164,8 +204,8 @@ const QUIET=+new URLSearchParams(location.search).get('quiet')||6e5;  // tests u
 let stream,rewiring=false,held=[],rewireAt=0,hiddenAt=0,rewired=0,played=Date.now();
 async function rewire(why){
   if(!ctx||rewiring)return;
-  if(sources.size||Date.now()<rewireAt)return void setTimeout(rewire,300,why);
-  rewiring=true;const on=micOn,old=ctx;
+  if(sources.size||searching||Date.now()<rewireAt)return void setTimeout(rewire,300,why);
+  rewiring=true;const on=micOn,old=ctx;if(why==='devices'){micId=null;searchedAt=0}
   try{
     if(micNode){micNode.port.onmessage=null;micNode=micAna=null}
     if(stream){for(const t of stream.getTracks())t.stop();stream=null}
@@ -181,11 +221,14 @@ $('go').onclick=wake;
 $('mic').onclick=()=>ctx?mic(!micOn).catch(()=>card('Microphone',[['','No access']])):wake();
 const nameButton=()=>{$('name').setAttribute('aria-pressed',byName);if(state==='idle')setState('idle')};nameButton();
 $('name').onclick=()=>{byName=!byName;localStorage.byName=byName?'on':'off';send({t:'by_name',on:byName});nameButton()};
+let enrolled=false;
+$('enrol').onclick=()=>{const go=async()=>{if(!micOn)await mic(true);send({t:'enrol',seconds:30})};if(!ctx)wake().then(go).catch(()=>card('Voice print',[['','No microphone access']]));else go().catch(()=>card('Voice print',[['','No microphone access']]))};
 $('voice').onchange=e=>{localStorage.voice=e.target.value;send({t:'voice',voice:e.target.value,demo:true})};
 $('bar').onsubmit=e=>{e.preventDefault();const v=$('text').value.trim();if(!v)return;if(!ctx)wake();send({t:'text',text:v});$('text').value=''};
 $('gal').onclick=$('all').onclick=()=>send({t:'gallery'});$('find').oninput=e=>{clearTimeout(e.target.w);e.target.w=setTimeout(()=>send({t:'gallery',words:e.target.value}),250)};
 $('shut').onclick=()=>{board(null);send({t:'closed'})};$('full').onclick=()=>{$('full').textContent=document.body.classList.toggle('full')?'Smaller':'Full screen'};$('older').onclick=()=>shownItem&&send({t:'show',id:shownItem.previous});
-addEventListener('keydown',e=>{if(e.key==='Escape'){if(document.body.classList.contains('full'))$('full').click();else send({t:'stop'})}if(e.code==='Space'&&e.target===document.body){e.preventDefault();$('mic').click()}});
+addEventListener('keydown',e=>{if(e.key==='Escape'){if(document.body.classList.contains('full'))$('full').click();else send({t:'stop'})}if(e.target===document.body&&e.key!=='Escape'&&!e.metaKey&&!e.ctrlKey&&play()){e.preventDefault();return}  // never switch the microphone off during a game
+  if(e.code==='Space'&&e.target===document.body&&!e.repeat){e.preventDefault();$('mic').click()}});
 setInterval(()=>$('clock').textContent=new Date().toLocaleTimeString('en-GB'),500);
 
 // ---------- the face

@@ -6,12 +6,14 @@ import datetime
 import json
 import os
 import re
+import shlex
 import sqlite3
 import time
 
 from aiohttp import ClientTimeout
 
-from config import USER
+from config import HOME_HOST, HOME_MEMORY, USER
+from hermes_link import SSH
 
 KEEP, FULL, CHARS = 24, 60, 48000  # messages kept after a summary; when to make one
 IDLE = 600  # seconds of silence before a conversation goes to the long-term memory
@@ -42,6 +44,19 @@ def facts_in(text):
     return good[:12] if good and len(good) == len(lines) and not JUNK.search(text) else None
 
 
+async def to_home(item):
+    """Store one item in the memory of the other Mac. Its server listens on loopback only, so it goes through SSH."""
+    p = await asyncio.create_subprocess_exec(*SSH, HOME_HOST, f"/usr/bin/curl -fsS --max-time 20 -o /dev/null -H 'Content-Type: application/json' --data-binary @- {shlex.quote(HOME_MEMORY)}",
+                                             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+    try:
+        await asyncio.wait_for(p.communicate(json.dumps({'async': True, 'items': [item]}).encode()), 40)
+    except asyncio.TimeoutError:
+        p.kill()
+        raise OSError('timed out')
+    if p.returncode:
+        raise OSError(f'exit {p.returncode}')
+
+
 def when():
     return datetime.datetime.now().isoformat(timespec='seconds')
 
@@ -61,7 +76,7 @@ class Memory:
         except (ValueError, KeyError) as e:
             self.file.replace(self.file.with_suffix('.broken'))  # keep it for inspection, start clean
             print('conversation file was unreadable:', repr(e), flush=True)
-        self.db = None
+        self.db, self.outbox, self.next_try = None, state / 'outbox.json', 0
         self.adopt()
 
     def adopt(self):
@@ -198,8 +213,34 @@ class Memory:
         self.save()
         return True
 
+    # ---- a copy for the other Mac
+    def waiting(self):
+        try:
+            return json.loads(self.outbox.read_text())
+        except (FileNotFoundError, ValueError):
+            return []
+
+    def keep_waiting(self, items):
+        new = self.outbox.with_suffix('.new')
+        with open(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'w') as f:
+            json.dump(items[-200:], f, ensure_ascii=False)
+        new.replace(self.outbox)
+
+    async def deliver(self, send=to_home):
+        """Oldest first. What cannot be delivered, for example on the road, stays until later. Sending twice does no harm: the document id is the same."""
+        while items := self.waiting():
+            try:
+                await send(items[0])
+            except OSError as e:
+                self.next_try = time.time() + 300
+                print(when(), f'{len(items)} memories wait for the other Mac:', str(e)[:100], flush=True)
+                return
+            self.keep_waiting([i for i in self.waiting() if i != items[0]])  # more may have arrived meanwhile
+
     async def retain(self, http, text, document, context, at=None):
         item = {'content': text[:8000], 'context': context, 'timestamp': at or when(), 'document_id': document, 'tags': ['taos-voice']}
+        if HOME_HOST and HOME_MEMORY:  # first of all, so that a failure here does not cost the copy
+            self.keep_waiting([i for i in self.waiting() if i['document_id'] != document] + [item])
         async with http.post(self.url, json={'async': True, 'items': [item]}, timeout=ClientTimeout(total=20)) as r:
             r.raise_for_status()
 
@@ -210,6 +251,8 @@ class Memory:
             await asyncio.sleep(wait)
             wait = 20
             try:
+                if time.time() > self.next_try:
+                    await self.deliver()
                 quiet = time.time() - self.last
                 if quiet > 15 or len(self.history) > 2 * FULL:
                     if await self.compact(write, busy):

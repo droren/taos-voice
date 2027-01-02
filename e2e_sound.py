@@ -16,7 +16,8 @@ import studio
 
 PORT, DEBUG = 8779, 9339
 PAGE = Path(__file__).parent / 'ui/index.html'
-got, frames, client = [], [0], [None]
+GAME = '<body><script>addEventListener("keydown",e=>parent.postMessage(e.code,"*"))</script>'
+got, frames, client, lid = [], [0], [None], [False]
 
 
 async def ws(req):
@@ -49,7 +50,7 @@ def check(name, ok):
 
 async def main():
     app = web.Application()
-    app.add_routes([web.get('/', lambda r: web.FileResponse(PAGE)), web.get('/ws', ws)])
+    app.add_routes([web.get('/lid', lambda r: web.json_response({'closed': lid[0]})), web.get('/', lambda r: web.FileResponse(PAGE)), web.get('/ws', ws), web.get('/item/g/index.html', lambda r: web.Response(text=GAME, content_type='text/html'))])
     run = web.AppRunner(app)
     await run.setup()
     await web.TCPSite(run, '127.0.0.1', PORT).start()
@@ -107,6 +108,46 @@ async def main():
                 check('long silence: rebuilt first, then spoken in full', len(seen('rewired', why='quiet')) == 1 and seen('saying', turn=3) and len(seen('silent', turn=3)) == 1 and not early)
                 order = [m['t'] for m in got if m['t'] in ('rewired', 'saying', 'silent')][-3:]
                 check('order is rebuild, speech, end', order == ['rewired', 'saying', 'silent'])
+
+                async def press(code, key, vk):
+                    for t in ('keyDown', 'keyUp'):
+                        await c.send_json({'id': 0, 'method': 'Input.dispatchKeyEvent', 'params': {'type': t, 'code': code, 'key': key, 'windowsVirtualKeyCode': vk, **({'text': key} if t == 'keyDown' and len(key) == 1 else {})}})
+                    await asyncio.sleep(.3)
+                await js("window.keys=[];addEventListener('message',e=>keys.push(e.data));0")
+                await client[0].send_json({'t': 'board', 'item': {'id': 'g', 'file': 'index.html', 'title': 'Game', 'kind': 'game', 'created': '2026-01-01T10:00:00', 'path': 'x'}})
+                await asyncio.sleep(1)
+                await press('Space', ' ', 32)
+                await press('ArrowRight', 'ArrowRight', 39)
+                check('a game gets the keys at once, the microphone stays on', await js("keys.join()") == 'Space,ArrowRight' and await js('micOn'))
+                await js("document.activeElement.blur();window.focus();0")
+                await press('Space', ' ', 32)
+                await press('Space', ' ', 32)
+                check('after losing focus the game gets it back, the microphone stays on', await js("keys.length") >= 3 and await js('micOn'))
+                await client[0].send_json({'t': 'close_board'})
+                await asyncio.sleep(.5)
+                await press('Space', ' ', 32)
+                check('without a board, Space is the microphone switch', not await js('micOn') and 'Microphone off' in await js("$('state').textContent"))
+                await js('mic(true).then(()=>0)')
+
+                # A closed lid: the built-in microphone is the default and weak, a webcam hears well, a headset hears nothing.
+                await js('''(()=>{const real=navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);window.asked=[];
+                  const names={cam:['Webcam',.2],head:['Headset',0],phone:['My iPhone Microphone',.9]};
+                  navigator.mediaDevices.getUserMedia=async c=>{const id=c.audio.deviceId?.exact;asked.push(id||'default');const [label,loud]=names[id]||['MacBook Pro Microphone',window.zeros?0:.004];
+                    const o=ctx.createOscillator(),g=ctx.createGain(),d=ctx.createMediaStreamDestination();g.gain.value=loud;o.connect(g);g.connect(d);o.start();Object.defineProperty(d.stream.getAudioTracks()[0],'label',{value:label});return d.stream};
+                  navigator.mediaDevices.enumerateDevices=async()=>Object.entries(names).map(([deviceId,[label]])=>({kind:'audioinput',deviceId,label}));rewired=0;rewireSoon('devices')})()''')
+                await asyncio.sleep(9)
+                check('lid open: the built-in microphone is kept', await js("asked.every(x=>x==='default')&&stream.getAudioTracks()[0].label") == 'MacBook Pro Microphone')
+                lid[0] = True
+                await asyncio.sleep(9)
+                check('lid closed: the webcam is used, the phone is never opened', await js("stream.getAudioTracks()[0].label") == 'Webcam' and not await js("asked.includes('phone')") and len(seen('rewired', why='lid closed')) == 1)
+                before = frames[0]
+                await asyncio.sleep(1)
+                check('it delivers', frames[0] > before + 5)
+                lid[0] = False
+                await js("window.zeros=true;rewired=0;rewireSoon('devices');0")
+                await asyncio.sleep(10)
+                check('a microphone with only zeros is replaced', await js("stream.getAudioTracks()[0].label") == 'Webcam' and len(seen('rewired', why='silent mic')) == 1)
+                got[:] = [m for m in got if m.get('t') != 'rewired'] + [{'t': 'rewired'}] * 2
 
                 await js('mic(false).then(()=>0)')
                 await js("rewired=0;rewireSoon('devices');0")

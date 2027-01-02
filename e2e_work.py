@@ -16,7 +16,7 @@ from config import HERE, HOME
 import e2e
 from hermes_link import Link
 
-CMD = 'rm -rf /tmp/taos-voice-test-missing'
+CMD = 'rm -rf ~/taos-voice-test-missing'  # does not exist
 
 
 class Talk:
@@ -77,7 +77,7 @@ async def main():
                 print('\n==', name)
                 await t.type(f'Ask Hermes, as a new task called cleanup {state}, to run exactly this command once and report what happened: {CMD}')
                 q = await t.until(lambda e: e['t'] == 'ask')
-                await t.until(lambda e: e['t'] == 'say' and 'permission' in e['text'], 60)
+                await t.until(lambda e: e['t'] == 'say' and 'go ahead' in e['text'], 60)
                 await t.still()
                 await t.speak(word)
                 a = await t.until(lambda e: e['t'] == 'asked', 20)
@@ -117,7 +117,7 @@ async def main():
             assert e and e['title'] == 'Voice gate test' and e['host'] == HERE, 'test session not open, nothing sent'
             await t.type('In the open session, ask Hermes to print the date.')
             q = await t.until(lambda e: e['t'] == 'ask', 40)
-            await t.until(lambda e: e['t'] == 'say' and 'Shall I send' in e['text'], 40)
+            await t.until(lambda e: e['t'] == 'say' and 'Shall I pass' in e['text'], 40)
             await t.still()
             await t.speak('No.')
             a = await t.until(lambda e: e['t'] == 'asked', 20)
