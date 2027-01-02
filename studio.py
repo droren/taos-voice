@@ -249,10 +249,8 @@ async def edit(item, action, what, look):
                 raise StudioError('nothing private was found, but look yourself before it is published')
         for thing in things:
             new = await hide(out, thing, look)
-            if new is None and not screen.lines_with(before, thing):  # otherwise it was covered together with the one before
-                new = await hide(out, thing, look, closely=True)
-                if new is None and thing in private and await still_there(out, thing, look):
-                    raise StudioError(f'"{thing[:60]}" can be read but not covered. Do not publish this picture; make the window larger and take a new one')
+            if thing in private and await still_there(new or out, thing, look):
+                raise StudioError(f'"{thing[:60]}" can be read but not covered. Do not publish this picture; make the window larger and take a new one')
             if new is None and not screen.lines_with(before, thing):
                 missing.append(thing)
             out = new or out
@@ -293,13 +291,15 @@ async def private_things(found, im, look):
         line = line.strip(' -*"`\'')
         if 2 < len(line) < 120 and line.lower() not in ('none', 'none.') and line.lower() not in map(str.lower, out):
             out.append(line)
-    return out[:60]
+    if len(out) > 60:
+        raise StudioError('there are too many private texts in this picture. Crop it first, or take a smaller part')
+    return out
 
 
-async def hide(im, thing, look, closely=False):
+async def hide(im, thing, look):
     """Covers every place, then checks; None when there is no such thing. Reading finds small text exactly but misses raised letters; looking is the other way round."""
-    found = False
-    for _ in range(4):
+    found = closely = False  # first the whole picture, then enlarged parts, until neither shows anything
+    for _ in range(7):
         boxes = screen.lines_with(await asyncio.to_thread(screen.read, im), thing)
         where = f'Find every place in the picture that shows this: {thing}. Areas that are covered with a dark box do not count. {PLACE}'
         seen = screen.boxes_from(await look(screen.data_url(im), where), im.size)
@@ -315,7 +315,10 @@ async def hide(im, thing, look, closely=False):
                     boxes.append(b)
         boxes = [b for b in boxes if not covered(im, b)]
         if not boxes:
-            return im if found else None
+            if closely:
+                return im if found else None
+            closely = True
+            continue
         im, found = await asyncio.to_thread(screen.cover, im, boxes), True
     raise StudioError(f'"{thing[:60]}" could not be covered reliably. Do not publish this picture')
 

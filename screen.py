@@ -43,6 +43,10 @@ def pick(rows, wanted, me='Taos'):
     words = [w for w in re.findall(r'\w+', wanted.lower().replace('visual studio', 'code')) if w not in FILLER]
     if not words or words == ['front']:
         return next((w for w in rows if w['seen'] and w['app'] != me), None)
+    # A program that is named comes first; a title in another program never wins over it
+    named = {w['app']: sum(len(x) > 2 and flat(x) in flat(w['app']) for x in words) for w in rows}
+    if any(named.values()):
+        rows = [w for w in rows if named[w['app']] == max(named.values())]
     whole, best = ''.join(words), None
     for i, w in enumerate(rows):
         app, title = flat(w['app']), flat(w['title'])
@@ -58,8 +62,7 @@ def pick(rows, wanted, me='Taos'):
             score = 40 * near if near >= 0.7 else 0
         # "Chrome Logen": the title decides between several windows of one program
         extra = sum(len(x) > 2 and flat(x) in title and flat(x) not in app for x in words)
-        named = any(len(x) > 2 and flat(x) in app for x in words)
-        score = max(score, 50 if named and extra else 0)
+        score = max(score, 50 if named[w['app']] and extra else 0)
         if score:
             key = (score + 5 * extra, w['seen'], -i)
             if best is None or key > best[0]:

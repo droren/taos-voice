@@ -11,12 +11,12 @@ import tools
 
 ROWS = [{'id': i, 'app': a, 'title': t, 'seen': s} for i, (a, t, s) in enumerate([
     ('Taos', 'Taos', True), ('Finder', 'Drive', True), ('OpenSCAD', 'card_v3.scad', True), ('OrcaSlicer', '*card', True), ('Google Chrome', 'News', True), ('Google Chrome', 'Members', True),
-    ('Code', 'README.md', True), ('OrcaSlicer', 'OrcaSlicer - Settings', False), ('Messages', 'Family', False)])]
+    ('Code', 'README.md', True), ('Code', 'chrome-members.md', True), ('OrcaSlicer', 'OrcaSlicer - Settings', False), ('Messages', 'Family', False)])]
 
 
 @pytest.mark.parametrize('said, app, title', [
     ('the SCAD application', 'OpenSCAD', 'card_v3.scad'), ('orca slicer', 'OrcaSlicer', '*card'), ('Orkaslicer', 'OrcaSlicer', '*card'), ('Chrome members', 'Google Chrome', 'Members'),
-    ('chrome', 'Google Chrome', 'News'), ('Visual Studio Code', 'Code', 'README.md'), ('front window', 'Finder', 'Drive'), ('orca slicer settings', 'OrcaSlicer', 'OrcaSlicer - Settings')])
+    ('chrome', 'Google Chrome', 'News'), ('chrome-members', 'Google Chrome', 'Members'), ('Visual Studio Code', 'Code', 'README.md'), ('front window', 'Finder', 'Drive'), ('orca slicer settings', 'OrcaSlicer', 'OrcaSlicer - Settings')])
 def test_finds_the_window_that_is_meant(said, app, title):
     w = screen.pick(ROWS, said)
     assert (w['app'], w['title']) == (app, title)
@@ -71,7 +71,21 @@ def test_what_only_the_eye_finds_is_covered_and_looked_at_again():
     im = Image.effect_noise((1000, 1000), 90).convert('RGB')
     out = asyncio.run(studio.hide(im, 'the logo', look))
     assert screen.cover(im, [(100, 100, 200, 200)]).tobytes() == out.tobytes()  # not the second place, where there is nothing
-    assert len(asked) == 4
+
+
+def test_a_second_place_that_only_shows_enlarged_is_covered_too():
+    im, calls = Image.effect_noise((2000, 2000), 90).convert('RGB'), [0]
+
+    async def look(image, question):
+        if not question.startswith('Find'):
+            return 'yes'
+        calls[0] += 1
+        if calls[0] == 1:
+            return '[100, 100, 200, 200]'  # the whole picture shows only the first one
+        return '[700, 700, 800, 800]' if calls[0] == 4 else 'none'  # the first enlarged part shows another
+    out = asyncio.run(studio.hide(im, 'the logo', look))
+    once = screen.cover(im, [(200, 200, 400, 400)])
+    assert out.tobytes() != once.tobytes() and out.getpixel((300, 300)) == (24, 24, 28)
 
 
 def test_when_it_cannot_be_covered_no_picture_is_made():
@@ -118,3 +132,25 @@ def test_a_model_that_only_chats_never_counts_as_checked():
         return 'Hello, which two fabrics are the most popular ones for curtains in a living room?'
     with pytest.raises(studio.StudioError, match='could not be checked'):
         asyncio.run(studio.edit(picture(), 'cover', 'everything private', look))
+
+
+def private_answer(names, readable):
+    async def look(image, question):
+        if question.startswith('Which texts'):
+            return names
+        if question.startswith('Can this be read'):
+            return 'yes' if readable else 'no'
+        return 'none'
+    return look
+
+
+def test_a_private_text_that_stays_readable_makes_no_picture():
+    before = len(gallery.items()) + 1
+    with pytest.raises(studio.StudioError, match='can be read but not covered'):
+        asyncio.run(studio.edit(picture(), 'cover', 'everything private', private_answer('Anna Andersson', True)))
+    assert len(gallery.items()) == before
+
+
+def test_too_many_private_texts_are_refused_not_dropped():
+    with pytest.raises(studio.StudioError, match='too many'):
+        asyncio.run(studio.edit(picture(), 'cover', 'everything private', private_answer('\n'.join(f'Person {i}' for i in range(61)), False)))
