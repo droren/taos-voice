@@ -100,6 +100,7 @@ Microphone → Silero VAD → Parakeet → Qwen on oMLX → Kokoro → sound, ca
 | `approve.py` | Which commands need no question, and how the others are explained |
 | `results.py` | Complete texts from background jobs, and saving them where you want them |
 | `studio.py`, `gallery.py` | Drawings, pictures, screenshots, and where they are kept |
+| `screen.py` | Finds the window that is meant; reads, crops and covers parts of a picture |
 | `ui/index.html` | The face. It is driven by the sound being played, so face and voice cannot drift apart |
 | `app/main.swift` | The Mac app: starts the server and stops it on quit |
 
@@ -129,6 +130,7 @@ All options, phrases and examples: [docs/approvals.md](docs/approvals.md).
 ```sh
 .venv/bin/python -m pytest -q     # no models or network needed
 .venv/bin/python e2e_sound.py     # the sound path, in a muted Chrome
+.venv/bin/python e2e_screen.py "Finder" "the list of files"   # screenshots; see the file for what it needs
 ```
 
 The other `e2e_*.py` files need a running server and are described at the top of each file.

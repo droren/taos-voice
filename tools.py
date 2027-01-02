@@ -14,6 +14,7 @@ from aiohttp import ClientTimeout, ThreadedResolver
 import config
 import gallery
 import results
+import screen
 import search
 import sound as speakers
 import studio
@@ -52,7 +53,8 @@ SCHEMA = [
     _tool('draw', 'Draw on the screen: charts, network diagrams, sketches, web layouts, visualisations, demos, game prototypes. Look up missing facts first. It appears after a moment and is saved.', kind='One of: ' + ', '.join(studio.KINDS), title='Two to five words', request='What it should show, with every fact and number it needs'),
     _tool('make_picture', 'Generate a photo-like or painted picture. Not for diagrams or text.', title='Two to five words', prompt='Detailed description in English'),
     _tool('change_drawing', 'Change the drawing or picture that is on the screen. The old version is kept.', change='What to change'),
-    _tool('capture', f'Take a screenshot, a camera photo or a picture of a web page, look at it and save it. Only when {USER} asks for it.', what='"screen", "camera", a part of the camera name, or a web address', title='Two to five words'),
+    _tool('capture', f'Take a screenshot of a program, a whole screen or a web page, or a camera photo, on {HERE}. It is looked at, shown and saved. Only when {USER} asks for it. Never use ask_hermes for this.', what=f'The name of the program, such as "OpenSCAD", with a word from the window title if several are open; "front window"; "screen", "screen 2"; a web address for a public page (for a page {USER} is logged in to, the name of his browser and a word from the title); "camera" or a part of the camera name', title='Two to five words'),
+    _tool('edit_capture', 'Cut out a part of the screenshot or photo on the screen, or cover private things in it with solid boxes. The old version is kept. Anything that will be published must first be covered: customers, names and numbers of people, machines, addresses, paths.', action='"crop" or "cover"', what='For crop the one part to keep, such as "the yellow card". For cover "everything private", or the exact texts or things, separated by commas'),
     _tool('find_drawings', 'Search everything drawn, generated or captured earlier, also archived work, and show the gallery.', words='Search words, or "all"'),
     _tool('show_drawing', 'Show a saved item on the screen.', id='The id from find_drawings'),
     _tool('close_board', 'Remove the drawing or gallery from the screen.'),
@@ -64,7 +66,7 @@ SCHEMA = [t for t in SCHEMA if t['function']['name'] not in MISSING]  # what is 
 FILLERS = {
     'home_status': 'Let me look at the house.', 'news': 'Let me see what the world is up to.', 'web_search': 'One moment, I will look that up.',
     'ask_hermes': 'Right away.', 'sound': 'One moment.', 'list_sessions': 'Let me look at your sessions.', 'open_session': 'Opening it now.', 'stop_hermes': 'Stopping it.', 'open_link': 'Opening it.', 'task_status': 'Let me check.',
-    'draw': 'Let me sketch that.', 'make_picture': 'Let me paint that.', 'change_drawing': 'Changing it.', 'capture': 'One moment.', 'find_drawings': 'Let me look through the gallery.', 'show_drawing': 'Here it is.', 'close_board': 'Of course.',
+    'draw': 'Let me sketch that.', 'make_picture': 'Let me paint that.', 'change_drawing': 'Changing it.', 'capture': 'One moment.', 'edit_capture': 'One moment.', 'find_drawings': 'Let me look through the gallery.', 'show_drawing': 'Here it is.', 'close_board': 'Of course.',
     'recall_memory': 'Let me think back.', 'save_memory': 'Let me write that down.', 'save_result': 'Saving it.', 'start_background_job': 'I will put some proper thought into that.'}
 
 
@@ -258,12 +260,43 @@ async def change_drawing(s, change):
 
 async def capture(s, what, title):
     item = await studio.capture(what, title)
-    seen = await look(s.app, studio.data_url(item), 'Describe what is in this picture in at most five factual sentences. Quote important readable text.')
-    item['description'] = f"{item['description']}. {seen}"[:1500]
-    gallery.save(item)
+    text = await describe(s, item, item['description'])
     s.remember(item)
     await s.board(item)
-    return f'Saved and on the screen. What the picture shows (data): {seen}', None
+    return 'Saved and on the screen. ' + text, None
+
+
+async def describe(s, item, about):
+    file = gallery.path_of(item['id'], item['file'])
+    seen = await look(s.app, await asyncio.to_thread(screen.data_url, screen.Image.open(file)), 'Describe what is in this picture in at most five factual sentences. Quote important readable text. Name every person, number, address, path or customer that can be read.')
+    item['description'], item['about'] = f'{about}. {seen}'[:1500], about
+    gallery.save(item)
+    return f'File on {HERE}, for ask_hermes when it is to be used somewhere, never to be read out: {file}\nWhat the picture shows (data): {seen}'
+
+
+async def edit_capture(s, action, what):
+    action = action.strip().lower()
+    if action not in ('crop', 'cover'):
+        return 'Error: action must be crop or cover.', None
+    if len(what) > 2000:
+        return 'Error: too much at once, nothing was covered. Name fewer things, or say "everything private".', None
+    if not s.shown:
+        return 'Error: nothing is on the screen. Take a screenshot, or show a saved one first.', None
+    old = gallery.get(s.shown)
+    see, about = (lambda image, question: look(s.app, image, question, 1500, whole=True)), old.get('about') or old['title']
+    if action == 'crop':
+        item, _ = await studio.edit(old, action, what, see)
+        text = await describe(s, item, about)
+        s.remember(item)
+        await s.board(item)
+        return 'Cut out, saved and on the screen. ' + text, None
+
+    async def make():
+        item, missing = await studio.edit(old, action, what, see)
+        text = await describe(s, item, about)
+        return {**item, 'note': 'Covered and checked by a machine, which can miss things: ask him to look at it before it is published. ' + (f'NOT found, so tell him: {", ".join(missing)}. ' if missing else '') + text}
+    s.start_drawing(f'Cover {old["title"]}'[:60], make)
+    return 'Started. It takes up to two minutes, and the screen still shows the picture WITHOUT anything covered. Say only that you are working on it.', None
 
 
 async def find_drawings(s, words):
@@ -284,13 +317,16 @@ async def close_board(s):
     return 'Closed. It is still saved.', None
 
 
-async def look(app, image, question):
-    """The model of the conversation can see."""
-    body = config.body(config.LLM_PLACE, config.LLM_EXTRA, False, 400, model=config.MODEL, messages=[{'role': 'user', 'content': [
+async def look(app, image, question, limit=400, whole=False):
+    """The model of the conversation can see. `whole`: an answer that was cut off is an error."""
+    body = config.body(config.LLM_PLACE, config.LLM_EXTRA, False, limit, model=config.MODEL, messages=[{'role': 'user', 'content': [
         {'type': 'text', 'text': question}, {'type': 'image_url', 'image_url': {'url': image}}]}])
     async with app['http'].post(config.LLM + '/chat/completions', json=body, headers={'Authorization': 'Bearer ' + app['key']}, timeout=ClientTimeout(total=90)) as r:
         r.raise_for_status()
-        return ((await r.json())['choices'][0]['message'].get('content') or '').strip()
+        choice = (await r.json())['choices'][0]
+    if whole and choice.get('finish_reason') == 'length':
+        raise studio.StudioError('there is too much in this picture to check it completely. Crop it first, or take a smaller part')
+    return (choice['message'].get('content') or '').strip()
 
 
 JOB_TOKENS = 32000  # thinking counts too: with 6000 a long text was cut off, or never begun

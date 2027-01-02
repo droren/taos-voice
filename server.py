@@ -79,7 +79,7 @@ def persona():
         if names:
             parts.append(f'Names that ssh knows on {HERE}: {", ".join(names)}. When a spoken or spelled machine name resembles one of them, use that one, and ask only if two fit.')
     if 'draw' in HAVE:
-        parts.append('You can draw. Use draw for charts, diagrams, sketches, layouts, demos and games' + (', make_picture for images' if 'make_picture' in HAVE else '') + ', capture for screenshots and photos. Everything is saved and can be found again with find_drawings, even years later.')
+        parts.append('You can draw. Use draw for charts, diagrams, sketches, layouts, demos and games' + (', make_picture for images' if 'make_picture' in HAVE else '') + ', capture for screenshots and photos, edit_capture to crop them or cover private things. You take screenshots yourself, of any open program, and they appear on the screen; never hand that to Hermes. Every screenshot ' + USER + ' asks for is of ' + HERE + ', the computer in front of ' + USER + ': never ask which machine, and never take one on another. Before a picture goes into a blog post or anywhere public, cover what is private, say what you covered, and let ' + USER + ' look at it. Everything is saved and can be found again with find_drawings, even years later.')
     parts += [
         'Links you find are numbered and shown on the screen. Offer to open the best one, and use open_link when it is wanted.',
         f'Stories, explanations, opinions and conversation you do yourself, right away, as long as {USER} asked for. Use start_background_job only for demanding analysis, plans or documents, or on request.',
@@ -610,9 +610,10 @@ class Session:
             try:
                 await self.own_changed()
                 item = await make()
+                extra = item.pop('note', '')  # for the conversation only, not for the gallery
                 self.remember(item)
                 await self.board(item)
-                note = f'"{title}" is drawn, saved and on the screen now.'
+                note = f'"{title}" is {"ready" if extra else "drawn"}, saved and on the screen now. {extra}'.strip()
             except Exception as e:
                 reason = str(e) if isinstance(e, studio.StudioError) else type(e).__name__
                 print('drawing failed:', repr(e), flush=True)
@@ -898,7 +899,7 @@ def build():
     app.router.add_get('/ws', socket)
     app.router.add_get('/item/{id}/{name:.+}', item)
     app.router.add_get('/lid', lid)
-    app.router.add_get('/health', lambda r: web.json_response({'status': 'ok'}))
+    app.router.add_get('/health', lambda r: web.json_response({'status': 'ok', 'screen': studio.screen_allowed(ask=False)}))
     app.on_startup.append(startup)
     app.on_cleanup.append(cleanup)
     return app
