@@ -137,8 +137,10 @@ async def main():
                   navigator.mediaDevices.enumerateDevices=async()=>Object.entries(names).map(([deviceId,[label]])=>({kind:'audioinput',deviceId,label}));rewired=0;rewireSoon('devices')})()''')
                 await asyncio.sleep(9)
                 check('lid open: the built-in microphone is kept', await js("asked.every(x=>x==='default')&&stream.getAudioTracks()[0].label") == 'MacBook Pro Microphone')
+                await js("window.loads=0;const add=AudioWorklet.prototype.addModule;AudioWorklet.prototype.addModule=function(...a){loads++;return add.apply(this,a)};0")
                 lid[0] = True
                 await asyncio.sleep(9)
+                check('the sound module is not loaded twice', await js('loads') == 0)
                 check('lid closed: the webcam is used, the phone is never opened', await js("stream.getAudioTracks()[0].label") == 'Webcam' and not await js("asked.includes('phone')") and len(seen('rewired', why='lid closed')) == 1)
                 before = frames[0]
                 await asyncio.sleep(1)
