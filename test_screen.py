@@ -154,3 +154,26 @@ def test_a_private_text_that_stays_readable_makes_no_picture():
 def test_too_many_private_texts_are_refused_not_dropped():
     with pytest.raises(studio.StudioError, match='too many'):
         asyncio.run(studio.edit(picture(), 'cover', 'everything private', private_answer('\n'.join(f'Person {i}' for i in range(61)), False)))
+
+
+def test_short_and_very_long_private_texts_are_not_dropped():
+    path = '/Volumes/' + 'members/' * 16 + 'card.stl'
+    found = asyncio.run(studio.private_things([], Image.new('RGB', (100, 100)), private_answer(f'Anna Andersson\n42\n{path}\nNone', False)))
+    assert found == ['Anna Andersson', '42', path]
+    rows = [(['number 42'], (0, 0, 9, 9)), (['year 1942'], (0, 20, 9, 29))]
+    assert screen.lines_with(rows, '42') == [(0, 0, 9, 9)]
+
+
+@pytest.mark.parametrize('reason, whole', [('length', True), ('length', False), ('stop', True)])
+def test_an_answer_that_was_cut_off_is_no_check(reason, whole):
+    class Answer:
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): pass
+        def raise_for_status(self): pass
+        async def json(self): return {'choices': [{'message': {'content': 'Anna'}, 'finish_reason': reason}]}
+    app = {'http': type('H', (), {'post': lambda self, *a, **k: Answer()})(), 'key': 'x'}
+    if reason == 'length' and whole:
+        with pytest.raises(studio.StudioError, match='too much'):
+            asyncio.run(tools.look(app, 'data:', 'q', 1500, whole=True))
+    else:
+        assert asyncio.run(tools.look(app, 'data:', 'q', whole=whole)) == 'Anna'

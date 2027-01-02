@@ -289,7 +289,7 @@ async def private_things(found, im, look):
     out = []
     for line in '\n'.join(answers).splitlines():
         line = line.strip(' -*"`\'')
-        if 2 < len(line) < 120 and line.lower() not in ('none', 'none.') and line.lower() not in map(str.lower, out):
+        if re.search(r'\w', line) and line.lower() not in ('none', 'none.') and line.lower() not in map(str.lower, out):
             out.append(line)
     if len(out) > 60:
         raise StudioError('there are too many private texts in this picture. Crop it first, or take a smaller part')

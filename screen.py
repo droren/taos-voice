@@ -122,10 +122,12 @@ def lines_with(found, wanted):
     words = [plain(w) for w in wanted.split() if len(plain(w)) > 2]
     hits = []
     for texts, box in found:
-        for t in map(plain, texts):
-            if want and want in t or any(w in t for w in words):
+        for t in map(plain, texts) if len(want) > 2 else ():
+            if want in t or any(w in t for w in words):
                 hits.append(box)
                 break
+        if 0 < len(want) < 3 and any(want == plain(w) for t in texts for w in t.split()):  # "42" is not a part of "1942"
+            hits.append(box)
     return hits
 
 

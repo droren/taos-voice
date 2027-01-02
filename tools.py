@@ -281,7 +281,7 @@ async def edit_capture(s, action, what):
     if not s.shown:
         return 'Error: nothing is on the screen. Take a screenshot, or show a saved one first.', None
     old = gallery.get(s.shown)
-    see, about = (lambda image, question: look(s.app, image, question)), old.get('about') or old['title']
+    see, about = (lambda image, question: look(s.app, image, question, 1500, whole=True)), old.get('about') or old['title']
     if action == 'crop':
         item, _ = await studio.edit(old, action, what[:500], see)
         text = await describe(s, item, about)
@@ -315,13 +315,16 @@ async def close_board(s):
     return 'Closed. It is still saved.', None
 
 
-async def look(app, image, question):
-    """The model of the conversation can see."""
-    body = config.body(config.LLM_PLACE, config.LLM_EXTRA, False, 400, model=config.MODEL, messages=[{'role': 'user', 'content': [
+async def look(app, image, question, limit=400, whole=False):
+    """The model of the conversation can see. `whole`: an answer that was cut off is an error."""
+    body = config.body(config.LLM_PLACE, config.LLM_EXTRA, False, limit, model=config.MODEL, messages=[{'role': 'user', 'content': [
         {'type': 'text', 'text': question}, {'type': 'image_url', 'image_url': {'url': image}}]}])
     async with app['http'].post(config.LLM + '/chat/completions', json=body, headers={'Authorization': 'Bearer ' + app['key']}, timeout=ClientTimeout(total=90)) as r:
         r.raise_for_status()
-        return ((await r.json())['choices'][0]['message'].get('content') or '').strip()
+        choice = (await r.json())['choices'][0]
+    if whole and choice.get('finish_reason') == 'length':
+        raise studio.StudioError('there is too much in this picture to check it completely. Crop it first, or take a smaller part')
+    return (choice['message'].get('content') or '').strip()
 
 
 JOB_TOKENS = 32000  # thinking counts too: with 6000 a long text was cut off, or never begun
